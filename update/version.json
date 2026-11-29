@@ -1,9 +1,9 @@
 {
-  "versionCode": 54,
-  "versionName": "2.5.8",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/776564445",
-  "sha256": "b85a7d38425bc35582e9904094f1ba429a98cd549129247530a4d38ff0c4fb29",
+  "versionCode": 55,
+  "versionName": "2.5.9",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/808279811",
+  "sha256": "3fbc2f089f3fcb89a0cc8598d4bf4cbb4aa7a4d246d68b6f7eda7932098d337f",
   "size": 3628170,
-  "notes": "修复从系统小窗切换到悬浮窗后，窗口无法正常移动和调整大小的问题；悬浮窗与悬浮球统一使用完整屏幕范围，恢复窗口时保留位置和尺寸。",
-  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.5.8"
+  "notes": "修复平板保存的 .pur 在电脑 PureRef 打开后图片倾斜、裁切边界和位置异常的问题；修复裁切导致比例压缩，正确保留裁切区域、旋转和镜像，并避免反复保存后尺寸变化。",
+  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.5.9"
 }
