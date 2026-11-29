@@ -15,9 +15,10 @@ android {
         applicationId = "com.pockref.app"
         minSdk = 24
         targetSdk = 34
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        versionCode = 54
-        versionName = "2.5.8"
+        versionCode = 55
+        versionName = "2.5.9"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -118,6 +119,8 @@ kotlin {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
 
     implementation(composeBom)

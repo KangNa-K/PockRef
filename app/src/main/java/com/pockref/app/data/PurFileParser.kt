@@ -659,7 +659,7 @@ class PurFileParser {
         val parentJoin = if ("parent" in columns) "LEFT JOIN items parent_group ON parent_group.id = it.parent" else ""
         val sql = """
             SELECT ii.id, ii.image, im.width, im.height, im.format, it.opacity, it.z, it.locked,
-                   it.transform, ii.image_transform, $parentTransform, $nameColumn
+                   it.transform, ii.image_transform, $parentTransform, $nameColumn, ii.image_bounds
             FROM items_images ii
             JOIN images im ON im.id = ii.image
             JOIN items it ON it.id = ii.id
@@ -684,19 +684,29 @@ class PurFileParser {
                 val groupTransform = v2TransformFrom(sqliteTextPayload(cursor, 10)) ?: V2Transform()
                 val blob = copyV2ImageBlob(db, imageId, imageOutput) ?: continue
                 val combined = groupTransform.applying(itemTransform).applying(imageTransform)
-                val center = combined.applyingTo(width / 2.0, height / 2.0)
-                val displayWidth = maxOf(1.0, hypot(combined.m11, combined.m12) * width)
-                val displayHeight = maxOf(1.0, hypot(combined.m21, combined.m22) * height)
                 val stableId = "pur-v2-image-$itemId"
                 val metadata = privateMetadata?.optJSONObject("images")?.optJSONObject(stableId)
+                val nativeCrop = v2ImageCropFrom(sqliteTextPayload(cursor, 12), imageTransform, width, height)
+                    ?.takeUnless { it == CropRect() }
                 val cropJson = metadata?.optJSONObject("cropRect")
-                val crop = cropJson?.takeIf { metadata.optBoolean("androidHasCrop", true) }?.let {
+                val legacyCrop = cropJson?.takeIf { metadata.optBoolean("androidHasCrop", true) }?.let {
                     val left = it.optDouble("x", 0.0).toFloat()
                     val top = it.optDouble("y", 0.0).toFloat()
                     val right = (left + it.optDouble("width", 1.0)).toFloat()
                     val bottom = (top + it.optDouble("height", 1.0)).toFloat()
                     CropRect(left, top, right, bottom)
                 }
+                // Older Android files used full-image native bounds but already stored the
+                // visible size in the matrix. Preserve that size when recovering their crop.
+                // New files and desktop crops derive both size and center from native bounds.
+                val crop = nativeCrop ?: legacyCrop?.takeUnless { metadata?.optBoolean("nativeCropBounds", false) == true }
+                val sourceCrop = nativeCrop ?: CropRect()
+                val center = combined.applyingTo(
+                    width * (sourceCrop.left.toDouble() + sourceCrop.right) / 2.0,
+                    height * (sourceCrop.top.toDouble() + sourceCrop.bottom) / 2.0,
+                )
+                val displayWidth = maxOf(1.0, hypot(combined.m11, combined.m12) * width * sourceCrop.cropWidth)
+                val displayHeight = maxOf(1.0, hypot(combined.m21, combined.m22) * height * sourceCrop.cropHeight)
                 val adjustJson = metadata?.optJSONObject("colorAdjust")
                 images += SceneImage(
                     id = stableId,
@@ -907,6 +917,53 @@ class PurFileParser {
         dx = -width / 2.0,
         dy = -height / 2.0,
     )
+
+    /** QPainterPath is in item coordinates; image_transform maps source pixels into that space. */
+    private fun v2ImageCropFrom(payload: ByteArray?, transform: V2Transform, width: Int, height: Int): CropRect? {
+        if (payload == null) return null
+        val type = "QPainterPath".toByteArray(Charsets.UTF_8)
+        val typeStart = payload.indexOfSubArray(type)
+        if (typeStart < 0) return null
+        val countOffset = typeStart + type.size + 1 // NUL-terminated QVariant type name
+        if (countOffset + 4 > payload.size) return null
+        val count = readUInt32BE(payload, countOffset).toInt()
+        // A rectangle has four corners and an optional repeated closing point. Also
+        // accept the old Android stream without the trailing Qt subpath/fill fields.
+        if (count !in 4..5 || countOffset + 4 + count * 20 > payload.size) return null
+        val determinant = transform.m11 * transform.m22 - transform.m12 * transform.m21
+        if (!determinant.isFinite() || kotlin.math.abs(determinant) < 1e-12) return null
+        val points = (0 until count).map { index ->
+            val offset = countOffset + 4 + index * 20
+            val kind = readUInt32BE(payload, offset).toInt()
+            if (kind != (if (index == 0) 0 else 1) && !(index == 4 && kind == 0)) return null
+            val x = readDoubleBE(payload, offset + 4) - transform.dx
+            val y = readDoubleBE(payload, offset + 12) - transform.dy
+            val px = (transform.m22 * x - transform.m21 * y) / determinant
+            val py = (-transform.m12 * x + transform.m11 * y) / determinant
+            if (!px.isFinite() || !py.isFinite()) return null
+            px / width to py / height
+        }
+        val left = points.minOf { it.first }
+        val top = points.minOf { it.second }
+        val right = points.maxOf { it.first }
+        val bottom = points.maxOf { it.second }
+        val epsilon = 1e-6
+        fun near(a: Double, b: Double) = kotlin.math.abs(a - b) <= epsilon
+        if (left < -epsilon || top < -epsilon || right > 1 + epsilon || bottom > 1 + epsilon ||
+            right <= left || bottom <= top) return null
+        // Only rectangular source crops can be represented by SceneImage.cropRect.
+        // Reject diagonal/curved masks instead of treating their bounding box as a crop.
+        if (points.any { (x, y) -> !(near(x, left) || near(x, right)) || !(near(y, top) || near(y, bottom)) }) return null
+        if (points.take(4).map { (x, y) -> (near(x, right) to near(y, bottom)) }.distinct().size != 4) return null
+        if (count == 5 && (!near(points.first().first, points.last().first) ||
+                !near(points.first().second, points.last().second))) return null
+        return CropRect(
+            if (near(left, 0.0)) 0f else left.toFloat(),
+            if (near(top, 0.0)) 0f else top.toFloat(),
+            if (near(right, 1.0)) 1f else right.toFloat(),
+            if (near(bottom, 1.0)) 1f else bottom.toFloat(),
+        )
+    }
 
     private fun v2SizeFrom(payload: ByteArray?): V2Size? {
         if (payload == null || payload.size < 21) return null

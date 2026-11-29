@@ -11,6 +11,7 @@ import androidx.core.database.sqlite.transaction
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import com.pockref.app.model.CanvasMarkupStroke
+import com.pockref.app.model.CropRect
 import com.pockref.app.model.PockRefScene
 import com.pockref.app.model.SceneGroup
 import com.pockref.app.model.SceneImage
@@ -107,7 +108,7 @@ internal class PurV2SceneWriter(
             put("last_load_path", pseudoPath)
             put("horizontal_scroll", 0)
             put("scene_rect", "")
-            put("view_transform", transformPayload(1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+            putQtPayload("view_transform", identityTransform())
             put("application_version", "2.1.2")
             put("id", 0L)
         })
@@ -147,6 +148,14 @@ internal class PurV2SceneWriter(
             val pureRefBytes = normalizeImageBytes(image, bytes)
             val width = image.intrinsicWidth.coerceAtLeast(1)
             val height = image.intrinsicHeight.coerceAtLeast(1)
+            val crop = image.cropRect ?: CropRect()
+            require(crop.left.isFinite() && crop.top.isFinite() && crop.right.isFinite() && crop.bottom.isFinite() &&
+                crop.left >= 0f && crop.top >= 0f && crop.right <= 1f && crop.bottom <= 1f &&
+                crop.cropWidth > 0f && crop.cropHeight > 0f) { "图片裁切范围无效: ${image.name}" }
+            // displaySize describes the visible crop, while the stored raster stays intact.
+            // Both the clip and the pixel-to-item translation must use that same source region.
+            val cropWidth = width * crop.cropWidth.toDouble()
+            val cropHeight = height * crop.cropHeight.toDouble()
             val format = formatName(image, pureRefBytes)
             db.insertOrThrow("images", null, ContentValues().apply {
                 put("width", width)
@@ -170,16 +179,18 @@ internal class PurV2SceneWriter(
                 z = image.zIndex.toDouble(),
                 locked = image.locked,
                 parent = parent,
-                transform = imageTransform(image, width, height),
+                transform = imageTransform(image, cropWidth, cropHeight),
             )
             db.insertOrThrow("items_images", null, ContentValues().apply {
                 put("playback_frame", 0)
                 put("playback_state", if (format.equals("gif", ignoreCase = true)) 3 else 0)
                 put("flags", 1)
-                put("image_bounds", painterPath(width.toDouble(), height.toDouble()))
+                putQtPayload("image_bounds", painterPath(cropWidth, cropHeight))
                 put("playback_speed", 1.0)
-                put("image_transform", transformPayload(1.0, 0.0, 0.0, 1.0, -width / 2.0, -height / 2.0))
-            put("image", id)
+                putQtPayload("image_transform", transformPayload(1.0, 0.0, 0.0, 1.0,
+                    -width * (crop.left.toDouble() + crop.right) / 2.0,
+                    -height * (crop.top.toDouble() + crop.bottom) / 2.0))
+                put("image", id)
                 put("id", id)
             })
         }
@@ -203,9 +214,9 @@ internal class PurV2SceneWriter(
             put("opacity", 1.0)
             put("z", z)
             put("locked", if (locked) 1 else 0)
-            put("sort_order", sortOrderPayload(id))
+            putQtPayload("sort_order", sortOrderPayload(id))
             put("parent", parent)
-            put("transform", transform)
+            putQtPayload("transform", transform)
             put("name", name)
             put("id", id)
         })
@@ -220,7 +231,7 @@ internal class PurV2SceneWriter(
                 transformPayload(cos(note.rotation.toDouble()), sin(note.rotation.toDouble()), -sin(note.rotation.toDouble()), cos(note.rotation.toDouble()), note.position.x.toDouble(), note.position.y.toDouble()))
             db.insertOrThrow("items_notes", null, ContentValues().apply {
                 val longestLine = note.text.lineSequence().map { it.length }.maxOrNull() ?: 0
-                put("fixed_size", sizePayload(
+                putQtPayload("fixed_size", sizePayload(
                     max(note.boxSize?.width ?: (note.fontSize * longestLine), 1f).toDouble(),
                     max(note.boxSize?.height ?: (note.fontSize * note.text.lines().size.coerceAtLeast(1)), 1f).toDouble(),
                 ))
@@ -242,9 +253,20 @@ internal class PurV2SceneWriter(
         val transform = transformPayload(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
         insertItem(db, id, "PockRef Markup", (scene.images.maxOfOrNull { it.zIndex } ?: 0) + 1.0, false, -1L, transform)
         db.insertOrThrow("items_drawings", null, ContentValues().apply {
-            put("strokes", payload)
+            putQtPayload("strokes", payload)
             put("id", id)
         })
+    }
+
+    /**
+     * Qt's SQL serializer stores QVariant streams as Latin-1 characters in TEXT,
+     * even in columns declared BLOB. PureRef reads them through QString before
+     * converting back to bytes. Raw blobs lose bytes >= 0x80 on that path,
+     * corrupting QTransforms and clipping paths while our own reader still works.
+     * Image data and PockRef JSON remain actual blobs.
+     */
+    private fun ContentValues.putQtPayload(column: String, payload: ByteArray) {
+        put(column, String(payload, Charsets.ISO_8859_1))
     }
 
     private fun insertPockRefMetadata(
@@ -265,6 +287,8 @@ internal class PurV2SceneWriter(
                 put("originalFilename", image.name)
                 put("showsOriginalResolution", image.showsOriginalResolution)
                 put("androidHasCrop", crop != null)
+                // Native bounds take precedence after desktop edits, including Reset crop.
+                put("nativeCropBounds", true)
                 put("cropRect", JSONObject().apply {
                     put("x", crop?.left ?: 0f)
                     put("y", crop?.top ?: 0f)
@@ -424,9 +448,9 @@ internal class PurV2SceneWriter(
         output.toByteArray()
     }
 
-    private fun imageTransform(image: SceneImage, width: Int, height: Int): ByteArray {
-        val scaleX = image.displaySize.width * image.scale / width.coerceAtLeast(1) * if (image.flipX) -1.0 else 1.0
-        val scaleY = image.displaySize.height * image.scale / height.coerceAtLeast(1) * if (image.flipY) -1.0 else 1.0
+    private fun imageTransform(image: SceneImage, visibleSourceWidth: Double, visibleSourceHeight: Double): ByteArray {
+        val scaleX = image.displaySize.width * image.scale / visibleSourceWidth * if (image.flipX) -1.0 else 1.0
+        val scaleY = image.displaySize.height * image.scale / visibleSourceHeight * if (image.flipY) -1.0 else 1.0
         val angle = Math.toRadians(image.rotationDegrees.toDouble())
         val c = cos(angle)
         val s = sin(angle)
@@ -459,12 +483,14 @@ internal class PurV2SceneWriter(
         val points = listOf(
             Triple(0, -width / 2, -height / 2), Triple(1, width / 2, -height / 2),
             Triple(1, width / 2, height / 2), Triple(1, -width / 2, height / 2),
-            Triple(0, -width / 2, -height / 2),
+            Triple(1, -width / 2, -height / 2),
         )
         val type = "QPainterPath".toByteArray(Charsets.UTF_8)
-        return ByteBuffer.allocate(4 + 4 + 1 + type.size + 4 + 1 + points.size * 20).order(ByteOrder.BIG_ENDIAN).apply {
+        return ByteBuffer.allocate(4 + 4 + 1 + type.size + 4 + 1 + points.size * 20 + 8).order(ByteOrder.BIG_ENDIAN).apply {
             putInt(0x400); putInt(0); put((type.size + 1).toByte()); put(type); putInt(0); put(points.size.toByte())
             points.forEach { (kind, x, y) -> putInt(kind); putDouble(x); putDouble(y) }
+            putInt(0) // current subpath start
+            putInt(0) // Qt::OddEvenFill
         }.array()
     }
 
