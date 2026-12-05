@@ -270,6 +270,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -10311,7 +10312,7 @@ private fun DrawScope.drawImagePlaceholder(
     )
 }
 
-private fun DrawScope.drawSceneGroupContainer(
+internal fun DrawScope.drawSceneGroupContainer(
     group: SceneGroup,
     images: List<SceneImage>,
     isSelected: Boolean,
@@ -10345,11 +10346,12 @@ private fun DrawScope.drawSceneGroupContainer(
     val height = bounds.height() * canvasScale
     // Keep the group frame square to match the iOS canvas affordance.
     val corner = CornerRadius.Zero
+    val frameTopLeft = Offset(left, top)
     val frameSize = Size(width, height)
     if (drawBackground && group.backgroundOpacity > 0f) {
         drawRoundRect(
             color = group.backgroundColor.copy(alpha = group.backgroundOpacity),
-            topLeft = Offset(left, top),
+            topLeft = frameTopLeft,
             size = frameSize,
             cornerRadius = corner,
         )
@@ -10357,46 +10359,41 @@ private fun DrawScope.drawSceneGroupContainer(
     if (drawOutline) {
         drawRoundRect(
             color = if (isSelected) Color(0xFFBDEBFF) else Color(0xFF90A4AE).copy(alpha = 0.72f),
-            topLeft = Offset(left, top),
+            topLeft = frameTopLeft,
             size = frameSize,
             cornerRadius = corner,
             style = Stroke(width = if (isSelected) max(2.5f, canvasScale * 2.5f) else max(1.5f, canvasScale * 1.5f)),
         )
 
-        // Keep the group discoverable even after the selection is cleared.
-        // iOS uses the same always-present name affordance; a small light
-        // capsule keeps the label legible over both light and dark boards.
+        // Keep the name attached to its frame corner as the canvas pans or zooms.
+        if (!Rect(Offset.Zero, size).contains(frameTopLeft)) return
         val name = group.name.trim()
-        if (name.isNotEmpty()) {
-            val textSize = 12.dp.toPx()
-            val horizontalPadding = 6.dp.toPx()
-            val verticalPadding = 3.dp.toPx()
-            val gap = 4.dp.toPx()
-            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color(0xFF23313D).toArgb()
-                this.textSize = textSize
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-            }
-            val labelWidth = textPaint.measureText(name) + horizontalPadding * 2f
-            val labelHeight = textSize + verticalPadding * 2f
-            val labelTop = if (top >= labelHeight + gap) {
-                top - labelHeight - gap
-            } else {
-                top + gap
-            }
-            val labelLeft = left.coerceIn(0f, (size.width - labelWidth).coerceAtLeast(0f))
-            val labelRect = RectF(labelLeft, labelTop, labelLeft + labelWidth, labelTop + labelHeight)
+        if (name.isEmpty()) return
+
+        val textSize = 12.dp.toPx()
+        val horizontalPadding = 6.dp.toPx()
+        val verticalPadding = 3.dp.toPx()
+        val gap = 4.dp.toPx()
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color(0xFF23313D).toArgb()
+            this.textSize = textSize
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        val labelWidth = textPaint.measureText(name) + horizontalPadding * 2f
+        val labelHeight = textSize + verticalPadding * 2f
+        val labelTop = if (top >= labelHeight + gap) top - labelHeight - gap else top + gap
+        clipRect {
             drawRoundRect(
                 color = Color.White.copy(alpha = if (isSelected) 0.92f else 0.78f),
-                topLeft = Offset(labelRect.left, labelRect.top),
-                size = Size(labelRect.width(), labelRect.height()),
+                topLeft = Offset(left, labelTop),
+                size = Size(labelWidth, labelHeight),
                 cornerRadius = CornerRadius(5.dp.toPx()),
             )
             drawIntoCanvas { canvas ->
                 canvas.nativeCanvas.drawText(
                     name,
-                    labelRect.left + horizontalPadding,
-                    labelRect.top + verticalPadding + textSize,
+                    left + horizontalPadding,
+                    labelTop + verticalPadding + textSize,
                     textPaint,
                 )
             }
