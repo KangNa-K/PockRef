@@ -1,9 +1,9 @@
 {
-  "versionCode": 55,
-  "versionName": "2.5.9",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/808279811",
-  "sha256": "3fbc2f089f3fcb89a0cc8598d4bf4cbb4aa7a4d246d68b6f7eda7932098d337f",
+  "versionCode": 56,
+  "versionName": "2.5.10",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/838491512",
+  "sha256": "0f5e2d6c8b4bca39e1108e9879a47c5c78524b949ae6c46172146de878f6a94e",
   "size": 3628170,
-  "notes": "修复平板保存的 .pur 在电脑 PureRef 打开后图片倾斜、裁切边界和位置异常的问题；修复裁切导致比例压缩，正确保留裁切区域、旋转和镜像，并避免反复保存后尺寸变化。",
-  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.5.9"
+  "notes": "修复放大或平移画布时，屏幕外图组的「组」标签堆积在屏幕边缘的问题。组名随组框移动，组框左上角移出画面后隐藏。",
+  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.5.10"
 }
