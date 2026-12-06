@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Log
+import android.widget.Toast
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -37,6 +38,7 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.update
 
@@ -549,19 +551,18 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         }
     }
     fun loadScene(uri: Uri, dropRecentOnFailure: Boolean = false) {
+        val state = mainVm._uiState.value
+        if (state.isSaving || state.showBatchOptimizeConfirm || state.batchOptimizeState.isRunning) return
         val operationToken = mainVm.beginSceneOperation()
-        val wasBlankCanvas = mainVm._uiState.value.blankCanvasOpen &&
-            !mainVm._uiState.value.hasSceneContent
-        mainVm.currentSceneUri = uri
-        val fileName = mainVm.queryDisplayNameSync(uri) ?: ""
-        mainVm.isImportedPurFile = fileName.endsWith(".pur", ignoreCase = true)
         mainVm.viewModelScope.launch {
             mainVm.setBusy(true)
             val scene = try {
-                withContext(Dispatchers.IO) {
-                    mainVm.takePersistablePermission(uri, read = true, write = false)
-                    mainVm.openSceneFile(uri).use { sceneFile ->
-                        mainVm.codec.readFromFile(sceneFile.file)
+                mainVm.sceneSaveMutex.withLock {
+                    withContext(Dispatchers.IO) {
+                        mainVm.takePersistableSceneAccess(uri)
+                        mainVm.openSceneFile(uri).use { sceneFile ->
+                            mainVm.codec.readFromFile(sceneFile.file)
+                        }
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -576,18 +577,13 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                 if (dropRecentOnFailure) {
                     mainVm.dropRecentSceneFromList(uri.toString())
                 }
-                if (wasBlankCanvas) {
-                    mainVm.currentSceneUri = null
-                    mainVm.isImportedPurFile = false
-                    mainVm.lastSaveSnapshotHash = ""
-                    mainVm.syncDirectSaveState()
-                    mainVm._uiState.update { it.copy(blankCanvasOpen = true).clearPosterizePreview() }
-                }
                 mainVm.reportError(openSceneFailureMessage(error), error)
                 mainVm.setBusy(false)
                 return@launch
             }
             if (!mainVm.isSceneOperationActive(operationToken)) return@launch
+            mainVm.currentSceneUri = uri
+            mainVm.isImportedPurFile = mainVm.queryDisplayNameSync(uri)?.endsWith(".pur", ignoreCase = true) == true
             mainVm.autoSaveManager.clearRecoveryBackups()
             mainVm.undoStack.clear()
             mainVm.redoStack.clear()
@@ -754,23 +750,22 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
     }
 
     fun saveScene(uri: Uri) {
-        mainVm.currentSceneUri = uri
         mainVm.viewModelScope.launch {
             val success = performSave(uri, truncate = false)
-            if (success) {
-                mainVm.isImportedPurFile = true
-                finishPendingClose(true)
-            } else if (!mainVm._uiState.value.showBatchOptimizeConfirm) {
-                finishPendingClose(false)
+            if (success || !mainVm._uiState.value.showBatchOptimizeConfirm) {
+                finishPendingClose(success)
             }
         }
     }
 
     fun saveSceneDirect() {
         val uri = mainVm.currentSceneUri ?: return
-        if (!mainVm.hasUnsavedChanges) return
+        val state = mainVm._uiState.value
+        if (state.isBusy || state.isSaving || state.showBatchOptimizeConfirm || state.batchOptimizeState.isRunning) return
         mainVm.viewModelScope.launch {
-            performSave(uri, truncate = true)
+            if (writeSceneToFile(uri, truncate = true)) {
+                Toast.makeText(mainVm.getApplication<Application>(), "已保存", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -797,7 +792,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         }
 
         if (lazyTasks.isEmpty()) {
-            return writeSceneToFile(uri, truncate, scene.images)
+            return writeSceneToFile(uri, truncate)
         }
 
         mainVm.pendingBatchTasks = null
@@ -894,8 +889,6 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
     fun skipBatchOptimize() {
         val uri = mainVm.pendingSaveUri ?: return
         val truncate = mainVm.pendingSaveTruncate
-        val scene = mainVm._uiState.value.toScene()
-
         mainVm._uiState.update {
             it.copy(
                 showBatchOptimizeConfirm = false,
@@ -904,7 +897,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         }
 
         mainVm.viewModelScope.launch {
-            val saved = writeSceneToFile(uri, truncate, scene.images)
+            val saved = writeSceneToFile(uri, truncate)
             finishPendingClose(saved)
         }
     }
@@ -1013,9 +1006,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         truncate: Boolean,
         progress: ImageOptimizer.BatchProgress,
     ) {
-        val scene = mainVm._uiState.value.toScene()
-
-        val saveSuccess = writeSceneToFile(uri, truncate, scene.images)
+        val saveSuccess = writeSceneToFile(uri, truncate)
 
         mainVm._uiState.update { state ->
             state.copy(
@@ -1048,44 +1039,48 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         else mainVm._uiState.update { it.copy(showUnsavedChangesDialog = true) }
     }
 
-    private suspend fun writeSceneToFile(uri: Uri, truncate: Boolean, images: List<SceneImage>): Boolean {
-        mainVm.setBusy(true)
+    private suspend fun writeSceneToFile(uri: Uri, truncate: Boolean): Boolean {
+        mainVm._uiState.update { it.copy(isBusy = true, isSaving = true) }
         try {
-            withContext(Dispatchers.IO) {
-                val scene = mainVm._uiState.value.toScene().copy(images = images)
-
-                val t0 = System.nanoTime()
-                val cacheDir = mainVm.getApplication<Application>().cacheDir
-                mainVm.sceneFileWriter.write(
-                    encode = { mainVm.codec.writePureRefCompatible(scene, it, cacheDir) },
-                    openDestination = {
-                        mainVm.takePersistablePermission(uri, read = true, write = true)
-                        if (truncate) {
-                            mainVm.contentResolver.openOutputStream(uri, "wt")
-                        } else {
-                            mainVm.contentResolver.openOutputStream(uri)
-                        }
-                    },
+            mainVm.sceneSaveMutex.withLock {
+                val scene = mainVm._uiState.value.toScene()
+                withContext(Dispatchers.IO) {
+                    val t0 = System.nanoTime()
+                    val cacheDir = mainVm.getApplication<Application>().cacheDir
+                    mainVm.sceneFileWriter.write(
+                        encode = { mainVm.codec.writePureRefCompatible(scene, it, cacheDir) },
+                        openDestination = {
+                            mainVm.takePersistableSceneAccess(uri)
+                            mainVm.contentResolver.openOutputStream(uri, if (truncate) "wt" else "w")
+                        },
+                    )
+                    Log.d("PockRefSave", "Saved scene in ${(System.nanoTime() - t0) / 1_000_000}ms")
+                }
+                mainVm.currentSceneUri = uri
+                mainVm.isImportedPurFile = true
+                mainVm.lastSaveSnapshotHash = mainVm.computeQuickHash(scene)
+                mainVm.syncDirectSaveState()
+                mainVm.rememberRecentScene(
+                    uri,
+                    scene.name.ifBlank { mainVm.queryDisplayNameSync(uri) ?: "Scene" },
+                    "Saved",
                 )
-                Log.d("PockRefSave", "Saved scene in ${(System.nanoTime() - t0) / 1_000_000}ms")
             }
+            return true
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (error: Throwable) {
             Log.e("PockRefSave", "writeSceneToFile failed", error)
-            mainVm.reportError("保存场景失败: ${error.message ?: error.javaClass.simpleName}", error)
-            mainVm.setBusy(false)
-            mainVm._uiState.update { it.copy(isSaving = false) }
+            val message = if (hasCause(error) { it is SecurityException || it.isPermissionDeniedFileError() }) {
+                "保存失败：没有文件的写入权限"
+            } else {
+                "保存场景失败: ${error.message ?: error.javaClass.simpleName}"
+            }
+            mainVm.reportError(message, error)
             return false
+        } finally {
+            mainVm._uiState.update { it.copy(isBusy = false, isSaving = false) }
         }
-        mainVm.rememberRecentScene(uri, mainVm._uiState.value.sceneName.ifBlank { mainVm.queryDisplayNameSync(uri) ?: "Scene" }, "Saved")
-        if (mainVm.currentSceneUri == uri) mainVm.isImportedPurFile = true
-        mainVm._uiState.update { it.copy(images = images) }
-        mainVm.lastSaveSnapshotHash = mainVm.computeQuickHash(mainVm._uiState.value.toScene())
-        mainVm.syncDirectSaveState()
-        mainVm.setBusy(false)
-        mainVm._uiState.update { it.copy(isSaving = false) }
-        return true
     }
 
     fun undoLastOptimization() {
@@ -1886,19 +1881,14 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
 
     fun onUnsavedDialogSave() {
         mainVm._uiState.update { it.copy(showUnsavedChangesDialog = false) }
-        if (mainVm.currentSceneUri == null) {
+        val uri = mainVm.currentSceneUri
+        if (uri == null) {
             mainVm._uiState.update { it.copy(triggerSaveAsFromDialog = true, pendingCloseAfterSave = true) }
             return
         }
         mainVm._uiState.update { it.copy(pendingCloseAfterSave = true) }
         mainVm.viewModelScope.launch {
-            val success = if (mainVm.canDirectSave) {
-                performSave(mainVm.currentSceneUri!!, truncate = true)
-            } else {
-                performSave(mainVm.currentSceneUri!!, truncate = false).also { saved ->
-                    if (saved) mainVm.isImportedPurFile = true
-                }
-            }
+            val success = performSave(uri, truncate = true)
             if (success) {
                 finishPendingClose(true)
             } else if (!mainVm._uiState.value.showBatchOptimizeConfirm) {
@@ -2024,15 +2014,14 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         mainVm._uiState.update { it.copy(triggerSaveAsFromDialog = false) }
     }
 
-    // V_NOW (2026-06-16): the Save button now opens a name dialog
-    // instead of launching CreateDocument directly. ACTION_CREATE_DOCUMENT
-    // + Downloads grants only per-task permission (not persistable) on
-    // Samsung One UI 6 / Android 14, so openOutputStream denies with
-    // "Permission Denial ... requires MANAGE_DOCUMENTS, or
-    // grantUriPermission()". See [PockRefAction.RequestSaveScene] for the
-    // full rationale.
     fun requestSaveScene() {
-        val defaultName = mainVm._uiState.value.sceneName
+        val state = mainVm._uiState.value
+        if (state.isBusy || state.isSaving || state.showBatchOptimizeConfirm || state.pendingSaveSceneLaunch) return
+        if (mainVm.currentSceneUri != null) {
+            saveSceneDirect()
+            return
+        }
+        val defaultName = state.sceneName
             .ifBlank { "Untitled" }
             .let { if (it.endsWith(".pur")) it else "$it.pur" }
         mainVm._uiState.update {

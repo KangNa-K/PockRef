@@ -1322,17 +1322,8 @@ data class PockRefUiState(
     val isSaving: Boolean = false,
     val triggerSaveAsFromDialog: Boolean = false,
     val pendingCloseAfterSave: Boolean = false,
-    // V_NOW (2026-06-16, "Save 路径改走 OpenDocumentTree + createDocument"):
-    // the Save button no longer launches CreateDocument directly — it
-    // opens [SaveSceneNameDialog] (showSaveSceneNameDialog=true) where
-    // the user types a filename, then confirms. With an enabled default
-    // directory the UI creates the document directly in that tree; when
-    // no active default directory exists it launches [OpenDocumentTree].
-    // After either route the flag is consumed so a dialog confirm can't
-    // fire twice if the composition recomposes while the picker is up.
-    // [pendingSaveSceneName] is the name typed into the dialog (used
-    // for DocumentsContract.createDocument after tree-pick) — empty
-    // when no dialog is active.
+    // First save: collect the filename before creating a document in the
+    // default directory or launching the directory picker.
     val showSaveSceneNameDialog: Boolean = false,
     val pendingSaveSceneName: String = "",
     val pendingSaveSceneLaunch: Boolean = false,

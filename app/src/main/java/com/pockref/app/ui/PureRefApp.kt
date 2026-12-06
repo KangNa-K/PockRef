@@ -1215,24 +1215,13 @@ fun PockRefApp(
             ),
         )
     }
-    // V_NOW (2026-06-16): Save now goes through [RequestSaveScene]
-    // → [SaveSceneNameDialog]. For a new file, the confirmed name is
-    // created directly in the enabled default directory; otherwise
-    // [saveSceneTreeLauncher] lets the user choose a folder first.
-    // The two-step picker path is kept for providers where a manual
-    // folder grant is still required (see the launcher comments above).
     val onSaveScene: () -> Unit = {
         onAction(PockRefAction.RequestSaveScene)
     }
 
     LaunchedEffect(state.triggerSaveAsFromDialog) {
         if (state.triggerSaveAsFromDialog) {
-            // Same dialog flow as the top-bar Save button — the
-            // unsaved-changes dialog's "Save" path now also
-            // triggers [RequestSaveScene], so the user gets the
-            // same name-dialog flow whether they hit Save from the
-            // toolbar or from the close confirmation. The configured
-            // directory is used directly when the switch is enabled.
+            // The close confirmation needs a destination for unsaved scenes.
             onAction(PockRefAction.RequestSaveScene)
             onAction(PockRefAction.ClearSaveAsTrigger)
         }
@@ -2038,12 +2027,11 @@ fun PockRefApp(
         }
         updateController?.let {
             Box(Modifier.fillMaxSize()) {
-            com.pockref.app.ui.settings.AppUpdateNotice(
-                controller = it,
-                compact = state.hasSceneContent || state.blankCanvasOpen || !showFloatingWindowButton,
-                modifier = Modifier.align(Alignment.CenterEnd)
-                    .padding(end = 16.dp),
-            )
+                com.pockref.app.ui.settings.AppUpdateNotice(
+                    controller = it,
+                    showAutomatically = showFloatingWindowButton,
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 16.dp),
+                )
             }
         }
     }
@@ -12473,8 +12461,6 @@ private fun BoxScope.BottomRightActionPanel(
                         onExportCanvas()
                     },
                 )
-                // 5. Save — same handler as the top
-                //    toolbar's Save button.
                 BottomPanelListItem(
                     icon = Icons.Rounded.Save,
                     contentDescription = "Save scene",

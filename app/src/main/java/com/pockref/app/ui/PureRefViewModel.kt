@@ -50,6 +50,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -191,6 +193,8 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
     val imageDecoder: SceneImageDecoder get() = codec.imageDecoder
     private val prefs = application.getSharedPreferences("pockref_ui", Context.MODE_PRIVATE)
     internal val appPrefs = AppPreferences(application)
+    // Capture the scene and its destination in the same order that saves reach disk.
+    internal val sceneSaveMutex = Mutex()
     internal val sceneFileWriter = SceneFileWriter(File(application.filesDir, "scene_writes"))
     internal val autoSaveManager = AutoSaveManager(application, codec, sceneFileWriter)
     internal val recoverySessionManager = RecoverySessionManager(application)
@@ -529,39 +533,22 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
 
     private fun startAutoSaveLoop() {
         autoSaveJob?.cancel()
-        autoSaveJob = viewModelScope.launch(Dispatchers.IO) {
+        autoSaveJob = viewModelScope.launch {
             while (isActive) {
                 delay(autoSaveManager.intervalMs)
-                val state = _uiState.value
-                Log.d("AutoSave", "loop tick: images=${state.images.size}, " +
-                    "enabled=${autoSaveManager.autoSaveEnabled}, " +
-                    "intervalMs=${autoSaveManager.intervalMs}, " +
-                    "lastTs=${autoSaveManager.lastSaveTimestamp}")
-                if (!state.hasSceneContent) continue
-                val scene = state.toScene()
-                if (autoSaveManager.shouldAutoSave(System.currentTimeMillis())) {
-                    Log.d("AutoSave", "shouldAutoSave=true, calling autoSave()")
-                    val result = autoSaveManager.autoSave(scene, currentSceneUri, contentResolver)
-                    Log.d("AutoSave", "autoSave() returned result=$result, uri=$currentSceneUri")
+                sceneSaveMutex.withLock {
+                    val state = _uiState.value
+                    if (!state.hasSceneContent || state.isBusy || state.isSaving ||
+                        state.showBatchOptimizeConfirm || state.batchOptimizeState.isRunning ||
+                        !autoSaveManager.shouldAutoSave(System.currentTimeMillis())
+                    ) return@withLock
+                    val scene = state.toScene()
+                    val uri = currentSceneUri
+                    val result = autoSaveManager.autoSave(scene, uri, contentResolver)
+                    if (currentSceneUri != uri) return@withLock
                     if (result.originalSaved) {
-                        // V_NOW: sync [lastSaveSnapshotHash] so
-                        // [hasUnsavedChanges] returns false
-                        // after a successful auto-save. Without
-                        // this, the "unsaved changes" dialog
-                        // still appears on close even though
-                        // the content was already persisted.
                         lastSaveSnapshotHash = computeQuickHash(scene)
                         syncDirectSaveState()
-                        // V_NOW (follow-up after "auto-save
-                        // silent" bug): mirror the
-                        // successful-write timestamp into
-                        // [uiState] so the settings panel's
-                        // "last saved: X秒前" line updates
-                        // without a process restart.
-                        // [AutoSaveManager.autoSave] already
-                        // wrote the durable copy
-                        // ([KEY_LAST_SAVE_TS]) — this just
-                        // surfaces it to the UI mirror.
                     }
                     if (result.backupSaved) {
                         _uiState.update { it.copy(lastAutoSaveAt = System.currentTimeMillis()) }
@@ -3642,6 +3629,16 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
                     "takePersistableUriPermission failed for uri=$uri: ${e.javaClass.simpleName}: ${e.message}",
                 )
             }
+    }
+
+    internal fun takePersistableSceneAccess(uri: Uri) {
+        val readWriteFlags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        try {
+            contentResolver.takePersistableUriPermission(uri, readWriteFlags)
+        } catch (_: SecurityException) {
+            takePersistablePermission(uri, read = true, write = false)
+        }
     }
 
     private fun formatDiagnosticFileSize(size: Long): String {

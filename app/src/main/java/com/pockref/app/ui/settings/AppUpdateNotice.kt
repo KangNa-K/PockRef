@@ -11,30 +11,35 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import com.pockref.app.update.AppUpdateController
 
 @Composable
-internal fun AppUpdateNotice(controller: AppUpdateController, compact: Boolean, modifier: Modifier = Modifier) {
-    val state by controller.state.collectAsStateWithLifecycle()
-    var details by remember { mutableStateOf(false) }
+internal fun AppUpdateNotice(
+    controller: AppUpdateController,
+    showAutomatically: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val state by controller.state.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
     val manifest = state.manifest ?: return
-    if (state.noticeVisible) {
-        if (compact) {
-            FilledTonalIconButton(onClick = { details = true }, modifier = modifier.size(40.dp)) {
-                Icon(Icons.Rounded.SystemUpdate, contentDescription = "发现新版本 ${manifest.versionName}")
-            }
-        } else {
-            TextButton(onClick = { details = true }, modifier = modifier) {
-                Icon(Icons.Rounded.SystemUpdate, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("发现新版本 ${manifest.versionName}")
-            }
+    var detailsRequested by remember(manifest.versionCode) { mutableStateOf(false) }
+    if (!showAutomatically && state.noticeVisible) {
+        FilledTonalIconButton(onClick = { detailsRequested = true }, modifier = modifier.size(40.dp)) {
+            Icon(Icons.Rounded.SystemUpdate, contentDescription = "发现新版本 ${manifest.versionName}")
         }
     }
-    if (details) {
+    val showDetails = if (showAutomatically) state.noticeVisible else detailsRequested
+    if (lifecycleState.isAtLeast(Lifecycle.State.RESUMED) && showDetails) {
+        val remindLater = {
+            controller.later()
+            detailsRequested = false
+        }
         GlassAlertDialog(
-            onDismissRequest = { details = false },
+            onDismissRequest = { if (showAutomatically) remindLater() else detailsRequested = false },
             title = { Text("新版本 ${manifest.versionName}") },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
@@ -47,7 +52,10 @@ internal fun AppUpdateNotice(controller: AppUpdateController, compact: Boolean, 
                         Text("${state.progress}%")
                         TextButton(onClick = controller::cancelDownload) { Text("取消下载") }
                     }
-                    TextButton(onClick = { controller.ignoreCurrentVersion(); details = false }) {
+                    TextButton(onClick = {
+                        controller.ignoreCurrentVersion()
+                        detailsRequested = false
+                    }) {
                         Text("忽略此版本")
                     }
                 }
@@ -58,10 +66,10 @@ internal fun AppUpdateNotice(controller: AppUpdateController, compact: Boolean, 
                     onClick = {
                         if (state.readyApk != null) controller.installReady() else controller.downloadAndInstall()
                     },
-                ) { Text(if (state.readyApk != null) "继续安装" else "立即更新") }
+                ) { Text(if (state.readyApk != null) "继续安装" else "下载并安装") }
             },
             dismissButton = {
-                TextButton(onClick = { controller.later(); details = false }) { Text("稍后提醒") }
+                TextButton(onClick = remindLater) { Text("稍后提醒") }
             },
         )
     }
