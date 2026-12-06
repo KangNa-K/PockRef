@@ -1,9 +1,9 @@
 {
-  "versionCode": 56,
-  "versionName": "2.5.10",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/838491512",
-  "sha256": "0f5e2d6c8b4bca39e1108e9879a47c5c78524b949ae6c46172146de878f6a94e",
+  "versionCode": 57,
+  "versionName": "2.5.11",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/841087827",
+  "sha256": "f6b26ec702bd0cd1ab09144403801ff9602fb001cca966ad5211773b05f71891",
   "size": 3628170,
-  "notes": "修复放大或平移画布时，屏幕外图组的「组」标签堆积在屏幕边缘的问题。组名随组框移动，组框左上角移出画面后隐藏。",
-  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.5.10"
+  "notes": "修复点击「保存」时总是另存为的问题。已有 .pur 文件会更新当前文件，首次保存仍会选择文件名和位置。应用更新提示也已优化。",
+  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.5.11"
 }
