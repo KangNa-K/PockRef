@@ -288,6 +288,7 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isTertiaryPressed
@@ -6925,6 +6926,8 @@ private fun PockRefCanvas(
                             break
                         }
                     }
+                    // Native overlay handles can share the hit path with the canvas.
+                    if (down.isConsumed) return@awaitEachGesture
                     // V_NOW (2026-06-10 user spec "启动页的最近
                     // 文件左右滑动都没有反应"): the unconditional
                     // [down.consume()] below was eating EVERY
@@ -7910,6 +7913,7 @@ private fun PockRefCanvas(
                     var initialRotation = 0f
                     var transformStarted = false
                     var lockedCanvasNavigationStarted = false
+                    var lockedSingleFingerPanStarted = false
                     var lockedCanvasInitialDistance = 0f
                     var lockedCanvasPinchZoomActive = false
                     var dragStarted = false
@@ -8041,18 +8045,24 @@ private fun PockRefCanvas(
                                 singleFingerPanEnabled = singleFingerPanEnabled,
                             )
                         ) {
-                            val change = changes.firstOrNull { it.id == down.id } ?: changes.firstOrNull()
-                            if (change?.pressed == true) {
-                                val panDelta = change.position - change.previousPosition
+                            val change = changes.single()
+                            val canFinishPan = change.changedToUp() &&
+                                (lockedSingleFingerPanStarted || peakPointerCount == 1)
+                            if (change.pressed || canFinishPan) {
+                                // Allow tap jitter without committing a pan that clears focus.
+                                val panDelta = when {
+                                    lockedSingleFingerPanStarted || peakPointerCount > 1 ->
+                                        change.position - change.previousPosition
+                                    maxSingleFingerDistancePx >= tapMaxDragPx -> change.position - downPos
+                                    else -> Offset.Zero
+                                }
                                 if (panDelta != Offset.Zero) {
+                                    lockedSingleFingerPanStarted = true
                                     addCanvasPanPreview(panDelta)
-                                    totalDrag += panDelta
-                                    lastPointerPosState.value = change.position
-                                    autoScrollEligibleState.value = false
-                                    changes.forEach { it.consume() }
-                                    continue
                                 }
                             }
+                            change.consume()
+                            continue
                         }
 
                         if (
@@ -8932,6 +8942,18 @@ private fun PockRefCanvas(
                         lassoBounds = null
                     }
 
+                    fun focusTappedImage(imageId: String) {
+                        val snapshot = currentState
+                        val viewingOnly = snapshot.globalImageLock || snapshot.lockCanvasFrozen
+                        val group = if (!viewingOnly && snapshot.editingGroupId == null) {
+                            snapshot.groupContaining(imageId)
+                        } else null
+                        currentOnAction(
+                            if (group != null) PockRefAction.EnterGroup(group.id, imageId)
+                            else PockRefAction.FitImageToScreen(imageId),
+                        )
+                    }
+
                     // V_NOW (2026-06-11): combine
                     // [activeDragImageId] (the normal
                     // "image drag" tap) and
@@ -9007,14 +9029,7 @@ private fun PockRefCanvas(
                                         "dt=${upTime - lastTapTime}ms " +
                                         "currentFittedId=${currentState.fittedImageId}",
                                 )
-                                val group = if (currentState.editingGroupId == null) {
-                                    currentState.groupContaining(tappedId)
-                                } else null
-                                if (group != null) {
-                                    currentOnAction(PockRefAction.EnterGroup(group.id, tappedId))
-                                } else {
-                                    currentOnAction(PockRefAction.FitImageToScreen(tappedId))
-                                }
+                                focusTappedImage(tappedId)
                                 currentOnAction(PockRefAction.DismissSelectionSheet)
                                 lastTapTime = 0L
                                 lastTapPos = Offset.Zero
@@ -9147,14 +9162,7 @@ private fun PockRefCanvas(
                             // double-tap means focus/unfocus.
                             pendingSheetJob?.cancel()
                             pendingSheetJob = null
-                            val group = if (currentState.editingGroupId == null) {
-                                currentState.groupContaining(tappedId)
-                            } else null
-                            if (group != null) {
-                                currentOnAction(PockRefAction.EnterGroup(group.id, tappedId))
-                            } else {
-                                currentOnAction(PockRefAction.FitImageToScreen(tappedId))
-                            }
+                            focusTappedImage(tappedId)
                             currentOnAction(PockRefAction.DismissSelectionSheet)
                             lastTapTime = 0L
                             lastTapPos = Offset.Zero
