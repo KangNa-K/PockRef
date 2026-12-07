@@ -1,9 +1,9 @@
 {
-  "versionCode": 57,
-  "versionName": "2.5.11",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/841087827",
-  "sha256": "f6b26ec702bd0cd1ab09144403801ff9602fb001cca966ad5211773b05f71891",
+  "versionCode": 58,
+  "versionName": "2.5.12",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/847703625",
+  "sha256": "b2fc4eede3077a716d391a8fa368779eae5defdb3fb48ec3e3d3e3648fc0b14b",
   "size": 3628170,
-  "notes": "修复点击「保存」时总是另存为的问题。已有 .pur 文件会更新当前文件，首次保存仍会选择文件名和位置。应用更新提示也已优化。",
-  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.5.11"
+  "notes": "修复锁定图片后拖动小窗时画布跟着平移的问题，恢复双击图片聚焦（含组内图片），并修复抬手时才越过拖动阈值导致的平移丢失。",
+  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.5.12"
 }
