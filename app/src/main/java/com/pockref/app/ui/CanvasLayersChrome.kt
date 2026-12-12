@@ -25,13 +25,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -106,7 +105,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.CanvasLayersChrome(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Layers,
+                            imageVector = Icons.Outlined.Layers,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp),
@@ -172,16 +171,16 @@ internal fun androidx.compose.foundation.layout.BoxScope.CanvasLayersChrome(
                     .semantics { contentDescription = "打开图层窗口" },
                 onClick = { setExpanded(!expanded) },
                 shape = RoundedCornerShape(Dimens.ChromeCornerRadius),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = Dimens.ChromeSurfaceAlpha),
+                color = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.primary,
                 tonalElevation = Dimens.FabElevation,
                 shadowElevation = 0.dp,
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Rounded.Layers,
+                        imageVector = Icons.Outlined.Layers,
                         contentDescription = null,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(Dimens.ToolbarIcon),
                     )
                 }
             }
@@ -217,7 +216,7 @@ private fun CanvasLayerRow(
     val rowBackground = if (selected) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
     } else {
-        MaterialTheme.colorScheme.surface.copy(alpha = 0f)
+        MaterialTheme.colorScheme.surface
     }
 
     Row(
@@ -255,7 +254,7 @@ private fun CanvasLayerRow(
                 )
             } else {
                 Icon(
-                    imageVector = Icons.Rounded.Image,
+                    imageVector = Icons.Outlined.Image,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
@@ -265,13 +264,13 @@ private fun CanvasLayerRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = image.name.ifBlank { "未命名图层 $order" },
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = groupName?.let { "组：$it · 层级 $order" } ?: "层级 $order",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -279,7 +278,7 @@ private fun CanvasLayerRow(
         }
         if (locked) {
             Icon(
-                imageVector = Icons.Rounded.Lock,
+                imageVector = Icons.Outlined.Lock,
                 contentDescription = "已锁定",
                 tint = MaterialTheme.colorScheme.error,
                 modifier = Modifier.size(18.dp),

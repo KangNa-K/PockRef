@@ -562,7 +562,7 @@ class FloatingWindowService : Service() {
                     outline.setOval(0, 0, view.width, view.height)
                 }
             }
-            elevation = dp(6).toFloat()
+            elevation = 0f
             contentDescription = getString(R.string.app_name)
             // Taps arrive via BubbleTouchListener -> performClick(); TalkBack's
             // click action reaches this listener directly.
@@ -872,7 +872,7 @@ private fun FloatingWindowFrame(
                 shape = RoundedCornerShape(28.dp),
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                 tonalElevation = 0.dp,
-                shadowElevation = 1.dp,
+                shadowElevation = 0.dp,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

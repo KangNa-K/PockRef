@@ -12,7 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.rounded.Deselect
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.PushPin
@@ -57,7 +57,7 @@ internal fun RecentMultiSelectToolbar(
         Text(
             text = "已选 ${selected.size}",
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(start = 8.dp, end = 4.dp),
             maxLines = 1,
         )
@@ -79,7 +79,7 @@ internal fun RecentMultiSelectToolbar(
             onClick = { onAction(PockRefAction.BulkSetRecentPin(false)) },
         )
         SheetActionButton(
-            icon = Icons.Rounded.Delete, label = "删除", showLabel = false,
+            icon = Icons.Outlined.Delete, label = "删除", showLabel = false,
             tint = MaterialTheme.colorScheme.error, enabled = selected.isNotEmpty(),
             modifier = Modifier.size(Dimens.MinTouchTarget),
             onClick = { onAction(PockRefAction.RequestBulkDeleteConfirm) },

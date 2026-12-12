@@ -5,17 +5,17 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.pockref.app.ui.theme.Dimens
+import com.pockref.app.ui.theme.StudioMotion
 
 /** Shared fixed-size, non-modal window for canvas chrome. */
 @Composable
@@ -39,28 +39,31 @@ internal fun BoxScope.CanvasChromePopup(
             minOf(520.dp, maxHeight * 0.68f,
                 (maxHeight - bottomInset - 8.dp).coerceAtLeast(0.dp))
         }
-        val origin = TransformOrigin(if (alignment == Alignment.BottomEnd) 1f else 0f, 1f)
+        val distance = with(LocalDensity.current) { 8.dp.roundToPx() } *
+            if (alignment == Alignment.BottomEnd) 1 else -1
         AnimatedVisibility(
             visible = visible,
             modifier = Modifier.align(alignment).padding(
                 start = Dimens.CornerInset, end = endInset,
                 top = topInset ?: 0.dp, bottom = bottomInset),
-            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.94f,
-                transformOrigin = origin, animationSpec = tween(180)),
-            exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.97f,
-                transformOrigin = origin, animationSpec = tween(120)),
+            enter = fadeIn(tween(StudioMotion.Enter)) +
+                slideInHorizontally(tween(StudioMotion.Enter, easing = StudioMotion.EaseOut)) { distance },
+            exit = fadeOut(tween(StudioMotion.Exit)) +
+                slideOutHorizontally(tween(StudioMotion.Exit, easing = StudioMotion.EaseOut)) { distance },
         ) {
             GlassSurface(
                 modifier = modifier.width(panelWidth).height(panelHeight)
                     .semantics { paneTitle = title },
                 role = GlassRole.Popup,
-                shape = RoundedCornerShape(Dimens.ChromeCornerRadius),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = Dimens.ChromeSurfaceAlpha),
+                shape = RoundedCornerShape(Dimens.PanelCornerRadius),
+                color = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 tonalElevation = Dimens.ToolbarElevation,
                 shadowElevation = 0.dp,
-                content = content,
-            )
+                border = BorderStroke(Dimens.ChromeBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                GlassPanelTheme(content)
+            }
         }
     }
 }

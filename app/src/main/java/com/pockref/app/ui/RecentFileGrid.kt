@@ -1,6 +1,5 @@
 @file:OptIn(
     androidx.compose.material3.ExperimentalMaterial3Api::class,
-    androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi::class,
     androidx.compose.foundation.ExperimentalFoundationApi::class,
 )
 
@@ -18,20 +17,20 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
@@ -39,10 +38,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
-import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -50,8 +48,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
-import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import com.pockref.app.ui.theme.Dimens
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -116,52 +113,19 @@ private object SwipeDimens {
     val commitThreshold = 64.dp
     val maxDrag = 112.dp
 
-    // V_NOW (2026-06-11, swipe v6 grid-tile tuning):
-    // collapsed 24→32 dp, expanded 48→40 dp. The
-    // previous 48 dp at commit on a 1:1 grid cell
-    // (~145 dp wide at 3-col Compact) left the
-    // button visually crowded against the edge; 40
-    // dp gives a tighter "edge-anchored chip" feel
-    // that matches the SwipeActionButton being a
-    // secondary affordance, not a primary CTA. Corner
-    // radii scale accordingly so the circle/pill
-    // proportion stays consistent (size / 2).
     val buttonSizeCollapsed = 32.dp
-    val buttonSizeExpanded = 40.dp
+    val buttonSizeExpanded = Dimens.MinTouchTarget
     val buttonCornerCollapsed = 16.dp
-    val buttonCornerExpanded = 20.dp
+    val buttonCornerExpanded = buttonSizeExpanded / 2
 
     val autoDismissMs = 3000L
     val settleMs = 280L
 }
 
-// V_NOW (L2 empty-canvas revamp 2026-06-10 + start-page
-// multi-select 2026-06-10): the recent-files grid that
-// replaces the old RecentFileSection lists. Renders as
-// a LazyVerticalGrid with column count derived from
-// the platform WindowWidthSizeClass: Compact -> 3
-// cols, Medium -> 4 cols, Expanded -> 5 cols. Each
-// tile is a 1:1 square (Modifier.aspectRatio(1f))
-// thumbnail with a single-line filename caption
-// underneath. The tile is a dual-state surface:
-//   1. Idle mode ([multiSelectMode] = false):
-//      tap = open the scene, long-press = enter
-//      multi-select mode (with this tile auto-
-//      selected).
-//   2. Multi-select mode ([multiSelectMode] = true):
-//      tap = toggle this tile's selection, long-
-//      press is unbound (the multi-select chrome
-//      above already gives the user the bulk
-//      action affordances; long-press would just
-//      re-enter the mode they're already in).
-// The dual-state clickable is implemented by
-// [combinedClickable]'s nullable [onLongClick] in
-// the parent — when [multiSelectMode] is true the
-// lambda is a no-op, and the tap dispatches
-// [PockRefAction.ToggleRecentSelection] instead
-// of [PockRefAction.OpenRecentScene].
 @Composable
 fun RecentFileGrid(
+    header: @Composable () -> Unit,
+    onNew: () -> Unit,
     entries: List<RecentSceneEntry>,
     sortMode: RecentSortMode,
     showPinnedOnly: Boolean,
@@ -175,17 +139,6 @@ fun RecentFileGrid(
     onRename: (String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val activity = context as? androidx.activity.ComponentActivity
-    val columnCount = if (activity != null) {
-        when (calculateWindowSizeClass(activity).widthSizeClass) {
-            WindowWidthSizeClass.Compact -> 3
-            WindowWidthSizeClass.Medium -> 4
-            else -> 5
-        }
-    } else {
-        3
-    }
     val sorted = remember(entries, sortMode, showPinnedOnly) {
         val filtered = if (showPinnedOnly) entries.filter { it.pinned } else entries
         when (sortMode) {
@@ -200,43 +153,50 @@ fun RecentFileGrid(
             )
         }
     }
-    if (sorted.isEmpty()) {
-        Text(
-            text = "无最近文件",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = modifier.fillMaxWidth().padding(vertical = 16.dp),
-        )
-        return
-    }
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(columnCount),
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        items(sorted, key = { it.uri }) { entry ->
-            val isSelected = entry.uri in selectedUris
-            RecentFileTile(
-                entry = entry,
-                multiSelectMode = multiSelectMode,
-                isSelected = isSelected,
-                onTap = {
-                    if (multiSelectMode) {
-                        onToggleSelection(entry.uri)
-                    } else {
-                        onOpen(entry.uri)
-                    }
-                },
-                onLongPress = {
-                    if (!multiSelectMode) onEnterMultiSelect(entry.uri)
-                },
-                onSwipePin = { onSwipePin(entry.uri) },
-                onSwipeDelete = { onSwipeDelete(entry.uri) },
-                onRename = { newLabel -> onRename(entry.uri, newLabel) },
-            )
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val compact = maxWidth < 600.dp
+        val inset = if (compact) 16.dp else 32.dp
+        val emptyHeight = (maxHeight - inset * 2 - 136.dp).coerceAtLeast(0.dp)
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(if (compact) Dimens.CompactCoverMin else Dimens.TabletCoverMin),
+            contentPadding = PaddingValues(
+                start = inset, end = inset, top = inset,
+                bottom = if (multiSelectMode) 104.dp else inset,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(Dimens.GridGap),
+            verticalArrangement = Arrangement.spacedBy(Dimens.GridGap),
+            modifier = Modifier.fillMaxSize().testTag("board-library"),
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) { header() }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                if (entries.isEmpty()) {
+                    EmptyBoardLibrary(onNew, Modifier.heightIn(min = emptyHeight))
+                } else {
+                    Text(
+                        if (showPinnedOnly) "置顶画板" else "最近画板",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                }
+            }
+            if (showPinnedOnly && entries.isNotEmpty() && sorted.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) { Text("暂无置顶画板") }
+            }
+            items(sorted, key = { it.uri }) { entry ->
+                RecentFileTile(
+                    entry = entry,
+                    multiSelectMode = multiSelectMode,
+                    isSelected = entry.uri in selectedUris,
+                    onTap = {
+                        if (multiSelectMode) onToggleSelection(entry.uri) else onOpen(entry.uri)
+                    },
+                    onLongPress = { onEnterMultiSelect(entry.uri) },
+                    onSwipePin = { onSwipePin(entry.uri) },
+                    onSwipeDelete = { onSwipeDelete(entry.uri) },
+                    onRename = { newLabel -> onRename(entry.uri, newLabel) },
+                )
+            }
         }
     }
 }
@@ -252,17 +212,6 @@ private fun RecentFileTile(
     onSwipeDelete: () -> Unit,
     onRename: (String) -> Unit,
 ) {
-    // V_NOW (2026-06-11, swipe v5 — M3 swipe-to-delete):
-    //   - Only right-to-left swipe supported.
-    //   - The cover image slides left with the finger.
-    //   - When the image slides past the commit
-    //     threshold, the entire 1:1 tile area is
-    //     replaced by a full-size M3 error-colored
-    //     delete button.
-    //   - Click the delete button → execute deletion.
-    //   - Click anywhere else → cancel, slide back.
-    //   - M3 motion: emphasizedDecelerate for settle,
-    //     emphasizedAccelerate for snap-back.
     val density = LocalDensity.current
     val commitThresholdPx = with(density) { SwipeDimens.commitThreshold.toPx() }
     val visualRevealStartPx = with(density) { SwipeDimens.visualRevealStart.toPx() }
@@ -359,7 +308,7 @@ private fun RecentFileTile(
         // one level deep). A state read sidesteps
         // the capture ambiguity.
         .onSizeChanged { size -> tileWidthPx = size.width.toFloat() }
-        .clip(RoundedCornerShape(8.dp))
+        .clip(RoundedCornerShape(Dimens.CardCornerRadius))
         .background(tileBaseColor)
         .then(
             if (isSelected) {
@@ -373,7 +322,7 @@ private fun RecentFileTile(
                 Modifier.border(
                     width = 2.dp,
                     color = MaterialTheme.colorScheme.primary,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(Dimens.CardCornerRadius),
                 )
             } else {
                 Modifier
@@ -381,9 +330,7 @@ private fun RecentFileTile(
         )
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(4.dp),
+        modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(modifier = Modifier.fillMaxWidth().aspectRatio(1f)) {
@@ -400,41 +347,6 @@ private fun RecentFileTile(
             // Box; see the comments at the
             // [tileWidthPx] declaration and the
             // [graphicsLayer] block below.
-            // 1. Delete button — DEAD CODE in v6 (the
-            //    v5 full-tile replace surface is
-            //    removed; the v6 path uses
-            //    [SwipeActionButton] layered on top
-            //    of the thumbnail below). Gated on
-            //    [false] so the composable tree
-            //    still compiles but the branch never
-            //    renders. Future cleanup: delete
-            //    the entire block; kept here for
-            //    diff readability against the v5
-            //    history.
-            if (false) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.errorContainer),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Delete,
-                            contentDescription = "删除",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clickable { onSwipeDelete() },
-                        )
-                    }
-                }
-            }
-
             // 2. Foreground (thumbnail) — slides left
             //    on swipe. In v6 the thumbnail is
             //    always visible (the SwipeActionButton
@@ -566,7 +478,7 @@ private fun RecentFileTile(
                                 // radius keeps the corners from
                                 // looking like a raw hard edge.
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(Color.White.copy(alpha = 0.85f)),
+                                .background(MaterialTheme.colorScheme.surface),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -811,26 +723,23 @@ private fun RecentFileTile(
                 )
             }
         }
-        Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = displayLabel(entry.label),
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
+            textAlign = TextAlign.Start,
             modifier = Modifier
                 .fillMaxWidth()
                 .combinedClickable(
                     onClick = {
                         if (multiSelectMode) onTap() else showRenameDialog = true
                     },
-                    onLongClick = if (multiSelectMode) {
-                        { /* no-op in multi-select */ }
-                    } else {
-                        { showRenameDialog = true }
-                    },
-                ),
+                    onLongClick = if (multiSelectMode) null else ({ showRenameDialog = true }),
+                )
+                .heightIn(min = Dimens.MinTouchTarget)
+                .padding(top = 8.dp),
         )
     }
     if (showRenameDialog) {
@@ -858,7 +767,7 @@ private fun RecentFileTile(
                 }
             },
             dismissButton = {
-                Button(onClick = { showRenameDialog = false }) {
+                TextButton(onClick = { showRenameDialog = false }) {
                     Text("取消")
                 }
             },
@@ -940,7 +849,7 @@ private fun SwipeActionButton(
         SwipeActionKind.Pin -> MaterialTheme.colorScheme.onSecondaryContainer
     }
     val icon = when (kind) {
-        SwipeActionKind.Delete -> Icons.Rounded.Delete
+        SwipeActionKind.Delete -> Icons.Outlined.Delete
         SwipeActionKind.Pin -> Icons.Rounded.PushPin
     }
     val label = when (kind) {
@@ -983,18 +892,6 @@ private fun SwipeActionButton(
                         }
                     ),
             )
-            // V_NOW (2026-06-11): the label fades in with
-            // the lock transition rather than scaling with
-            // progress, to avoid the "growing text" jitter
-            // that labels trigger at small tile sizes.
-            if (locked) {
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                )
-            }
         }
     }
 }

@@ -177,7 +177,7 @@ internal fun ColorSamplerPanel(
             .height(Dimens.BottomPanelChromeSize)
             .testTag("color-sampler-panel"),
         shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = Dimens.ChromeSurfaceAlpha),
+        color = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
@@ -217,7 +217,7 @@ internal fun ColorSamplerPanel(
                 Text(
                     text = "H ${sample.hue.toInt()}°  S ${(sample.saturation * 100f).toInt()}%  " +
                         "V ${(sample.value * 100f).toInt()}%",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 9.sp,
                     maxLines = 1,

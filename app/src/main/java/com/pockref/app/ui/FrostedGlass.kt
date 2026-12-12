@@ -20,7 +20,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -28,9 +27,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import com.pockref.app.ui.theme.Dimens
+import com.pockref.app.ui.theme.forGlassPanel
 
 internal enum class GlassRole(val tintAlpha: Float, val blurDp: Float) {
-    Floating(0.44f, 44f), Popup(0.58f, 50f),
+    Floating(Dimens.ChromeSurfaceAlpha, 32f), Popup(0.88f, 40f),
 }
 
 @RequiresApi(31)
@@ -97,7 +98,6 @@ internal fun Modifier.glassBackdropSource(enabled: Boolean = true): Modifier {
         }
 }
 
-/** Magpie's neutral tint and 44/50dp blur; only the backdrop is blurred. */
 @Composable
 internal fun Modifier.glassMaterial(
     shape: Shape = MaterialTheme.shapes.large,
@@ -111,7 +111,6 @@ internal fun Modifier.glassMaterial(
 private fun Modifier.glassMaterialImpl(shape: Shape, role: GlassRole, surface: Color): Modifier {
     val backdrop = LocalGlassBackdrop.current
     if (Build.VERSION.SDK_INT < 31 || backdrop == null) return clip(shape).background(surface.copy(alpha = 1f))
-    val tint = if (surface.luminance() > 0.5f) Color(0xFFE0E0E0) else Color(0xFF303030)
     val node = remember(backdrop) { RenderNode("PockRef frosted material") }
     val density = androidx.compose.ui.platform.LocalDensity.current
     val radius = with(density) { role.blurDp.dp.toPx() }
@@ -146,7 +145,7 @@ private fun Modifier.glassMaterialImpl(shape: Shape, role: GlassRole, surface: C
                 } finally { node.endRecording() }
                 node.setRenderEffect(effect)
                 canvas.drawRenderNode(node)
-                drawRect(tint.copy(alpha = role.tintAlpha))
+                drawRect(surface.copy(alpha = role.tintAlpha))
             } else {
                 drawRect(surface.copy(alpha = 1f))
             }
@@ -184,6 +183,13 @@ internal fun GlassSurface(
     }
 }
 
+@Composable
+internal fun GlassPanelTheme(content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val panelColors = if (LocalGlassBackdrop.current == null) colors else remember(colors) { colors.forGlassPanel() }
+    MaterialTheme(colorScheme = panelColors, content = content)
+}
+
 @Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun GlassAlertDialog(
@@ -194,17 +200,25 @@ internal fun GlassAlertDialog(
     icon: (@Composable () -> Unit)? = null,
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
-    shape: Shape = AlertDialogDefaults.shape,
+    shape: Shape = androidx.compose.foundation.shape.RoundedCornerShape(Dimens.DialogCornerRadius),
     containerColor: Color = MaterialTheme.colorScheme.surface,
     iconContentColor: Color = AlertDialogDefaults.iconContentColor,
     titleContentColor: Color = AlertDialogDefaults.titleContentColor,
-    textContentColor: Color = AlertDialogDefaults.textContentColor,
+    textContentColor: Color = Color.Unspecified,
     tonalElevation: Dp = 0.dp,
     properties: DialogProperties = DialogProperties(),
 ) {
-    AlertDialog(onDismissRequest, confirmButton, modifier.glassMaterial(shape, GlassRole.Popup),
-        dismissButton, icon, title, text, shape, Color.Transparent, iconContentColor,
-        titleContentColor, textContentColor, 0.dp, properties)
+    val material = modifier.glassMaterial(shape, GlassRole.Popup, containerColor)
+        .border(Dimens.ChromeBorderWidth, MaterialTheme.colorScheme.outlineVariant, shape)
+    GlassPanelTheme {
+        val textColor = if (textContentColor == Color.Unspecified) AlertDialogDefaults.textContentColor else textContentColor
+        val panelTitle: (@Composable () -> Unit)? = title?.let { heading ->
+            { ProvideTextStyle(MaterialTheme.typography.titleMedium, heading) }
+        }
+        AlertDialog(onDismissRequest, confirmButton, material,
+            dismissButton, icon, panelTitle, text, shape, Color.Transparent, iconContentColor,
+            titleContentColor, textColor, 0.dp, properties)
+    }
 }
 
 
@@ -221,6 +235,7 @@ internal fun GlassDropdownMenu(
         surface = Color.Transparent, surfaceContainer = Color.Transparent,
         surfaceContainerHigh = Color.Transparent, surfaceTint = Color.Transparent,
     )) {
-        DropdownMenu(expanded, onDismissRequest, modifier = material, content = content)
+        DropdownMenu(expanded, onDismissRequest, modifier = material,
+            tonalElevation = 0.dp, shadowElevation = 0.dp, content = content)
     }
 }

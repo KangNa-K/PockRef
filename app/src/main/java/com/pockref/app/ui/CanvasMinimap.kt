@@ -26,7 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -98,7 +98,6 @@ import kotlinx.coroutines.launch
  * theme so the minimap never clashes with a light canvas.
  */
 private data class MinimapColors(
-    val panelBackground: Color,
     val panelBorder: Color,
     val sceneBackground: Color,
     val imageBox: Color,
@@ -379,8 +378,7 @@ private data class MinimapColors(
     // re-resolves on theme change. Each slot maps to a
     // semantic color rather than a hardcoded hex.
     val colors = MinimapColors(
-        panelBackground = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-        panelBorder = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+        panelBorder = MaterialTheme.colorScheme.outlineVariant,
         sceneBackground = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
         imageBox = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
         indicatorFill = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
@@ -402,9 +400,7 @@ private data class MinimapColors(
             // being sharp 90° corners (a rectangle), not
             // about the panel itself being unwanted. The
             // panel now ships with:
-            //   - alpha 0.85 [panelBackground] surface
-            //   - 1dp alpha 0.4 [panelBorder] outline
-            //   - [ChromeCornerRadius] (12dp) round corners
+            //   - [ChromeCornerRadius] round corners
             //     on both the background AND the border AND
             //     the clip below — so the panel's outer
             //     silhouette echoes the viewport indicator's
@@ -416,7 +412,7 @@ private data class MinimapColors(
             // corner radius from outside to inside.
             .glassMaterial(RoundedCornerShape(Dimens.ChromeCornerRadius))
             .border(
-                width = 1.dp,
+                width = Dimens.ChromeBorderWidth,
                 color = colors.panelBorder,
                 shape = RoundedCornerShape(Dimens.ChromeCornerRadius),
             )
@@ -1137,7 +1133,7 @@ internal fun computeSceneBboxForMinimap(images: List<SceneImage>): Rect {
 private data class Tuple4<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
 private val MINIMAP_PANEL_MIN_DP = 60.dp
-private val MINIMAP_PANEL_MAX_DP = 200.dp
+internal val MINIMAP_PANEL_MAX_DP = 200.dp
 private const val MINIMAP_MIN_ASPECT = 0.2f
 private const val MINIMAP_MAX_ASPECT = 5.0f
 private val MINIMAP_INNER_INSET_DP = 4.dp
@@ -1378,8 +1374,6 @@ internal fun CollapsedMinimapIcon(
     val visualThickness = 8.dp
     val visualWidth = if (isHorizontal) visualLength else visualThickness
     val visualHeight = if (isHorizontal) visualThickness else visualLength
-    val touchWidth = if (isHorizontal) Dimens.TopToolbarHeight else 32.dp
-    val touchHeight = if (isHorizontal) 32.dp else Dimens.TopToolbarHeight
     // iOS PiP capsule: 50% corner radius gives a true
     // pill / stadium shape, not a rounded rectangle.
     val capsuleShape = RoundedCornerShape(percent = 50)
@@ -1400,7 +1394,8 @@ internal fun CollapsedMinimapIcon(
     val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Box(
         modifier = Modifier
-            .size(width = touchWidth, height = touchHeight)
+            .size(Dimens.MinTouchTarget)
+            .semantics { contentDescription = "展开小地图" }
             .hoverable(interactionSource = interactionSource)
             .clickable { onExpand() }
             // V_NOW: long-press → slider mode. Same
@@ -1495,6 +1490,18 @@ internal fun CollapsedMinimapIcon(
         val isHovered by interactionSource.collectIsHoveredAsState()
         androidx.compose.runtime.LaunchedEffect(isHovered) {
             if (isHovered) onExpand()
+        }
+        if (edge == com.pockref.app.model.MinimapDockEdge.NONE || edge == com.pockref.app.model.MinimapDockEdge.LEFT) {
+            val shape = RoundedCornerShape(Dimens.ChromeCornerRadius)
+            Box(
+                Modifier.size(Dimens.MinTouchTarget)
+                    .glassMaterial(shape)
+                    .border(Dimens.ChromeBorderWidth, MaterialTheme.colorScheme.outlineVariant, shape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Outlined.Map, null, Modifier.size(Dimens.ToolbarIcon), tint = MaterialTheme.colorScheme.onSurface)
+            }
+            return@Box
         }
         // V_NOW (iOS PiP-style hover affordance): the
         // capsule grows 1.15× on hover (200ms ease-out)

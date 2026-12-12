@@ -8,10 +8,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Clear
-import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,101 +44,63 @@ internal fun SettingsGeneralTab(
  onAction: (PockRefAction) -> Unit,
  onChooseDefaultSaveDirectory: () -> Unit,
 ) {
- LazyColumn(
- modifier = Modifier.fillMaxSize().testTag("settings_general_list"),
- contentPadding = PaddingValues(
- horizontal =Dimens.SettingsContentInset,
- vertical =16.dp,
- ),
- verticalArrangement = Arrangement.spacedBy(12.dp),
- ) {
- item { SettingsSectionHeading("基础行为", divided = false) }
- item {
- SettingsToggleRow(
- title = "吸附图像",
- subtitle = if (state.edgeSnapEnabled) "拖动图片时贴近其他图片的边/中线" else "已关闭",
- checked = state.edgeSnapEnabled,
- onCheckedChange = { checked ->
- onAction(PockRefAction.SetEdgeSnapEnabled(checked))
- },
- )
- }
- item {
- SettingsToggleRow(
- title = "吸附旋转",
- subtitle = if (state.rotationSnapEnabled) "双指旋转时自动吸附0/90/180/270°" else "已关闭",
- checked = state.rotationSnapEnabled,
- onCheckedChange = { checked ->
- onAction(PockRefAction.SetRotationSnapEnabled(checked))
- },
- )
- }
- item {
- SettingsSectionHeading("保存与恢复")
- }
- item {
- SettingsAutoSaveSection(state = state, onAction = onAction)
- }
- item {
- SettingsToggleRow(
- title = "使用默认保存路径",
- subtitle = when {
- !state.defaultSavePathEnabled -> "关闭时由系统文件管理器决定初始位置"
- state.defaultSaveDirectoryName != null -> "保存时从 ${state.defaultSaveDirectoryName} 打开"
- else -> "已开启,但尚未选择文件夹"
- },
- checked = state.defaultSavePathEnabled,
- onCheckedChange = { enabled ->
- onAction(PockRefAction.SetDefaultSavePathEnabled(enabled))
- },
- )
- }
- item {
- Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
- Column {
- Text("默认保存路径", style = MaterialTheme.typography.titleSmall)
- Text(
- text = state.defaultSaveDirectoryName ?: "尚未选择文件夹",
- style = MaterialTheme.typography.bodySmall,
- color = MaterialTheme.colorScheme.onSurfaceVariant,
- )
- }
- Row(
- modifier = Modifier.fillMaxWidth(),
- horizontalArrangement = Arrangement.spacedBy(8.dp),
- ) {
- FilledTonalButton(
- onClick = onChooseDefaultSaveDirectory,
- modifier = Modifier.weight(1f),
- ) {
- Icon(Icons.Rounded.FolderOpen, contentDescription = "选择文件夹")
- Spacer(Modifier.width(8.dp))
- Text("选择文件夹")
- }
- if (state.defaultSaveDirectoryUri != null) {
- OutlinedButton(
- onClick = {
- onAction(PockRefAction.SetDefaultSaveDirectory(null, null))
- },
- modifier = Modifier.weight(1f),
- ) {
- Icon(Icons.Rounded.Clear, contentDescription = "清除选择")
- Spacer(Modifier.width(8.dp))
- Text("清除选择")
- }
- }
- }
- }
- }
- item {
- SettingsSectionHeading("设备输入")
- }
- item {
- SettingsSpenSection(state = state, onAction = onAction)
- }
- item { androidx.compose.material3.HorizontalDivider() }
- item {
- SettingsUpdateSection()
- }
- }
+    val showUpdates = LocalAppUpdateController.current != null
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().testTag("settings_general_list"),
+        contentPadding = PaddingValues(Dimens.SettingsContentInset),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            SettingsGroup("基础行为") {
+                SettingsToggleRow("吸附图像",
+                    if (state.edgeSnapEnabled) "拖动时对齐其他图片的边缘或中线" else "已关闭",
+                    state.edgeSnapEnabled) { onAction(PockRefAction.SetEdgeSnapEnabled(it)) }
+                SettingsToggleRow("吸附旋转",
+                    if (state.rotationSnapEnabled) "旋转时吸附到 90° 的整数倍" else "已关闭",
+                    state.rotationSnapEnabled) { onAction(PockRefAction.SetRotationSnapEnabled(it)) }
+            }
+        }
+        item {
+            SettingsGroup("保存与恢复") {
+                SettingsAutoSaveSection(state, onAction)
+                SettingsToggleRow(
+                    title = "使用默认保存路径",
+                    subtitle = when {
+                        !state.defaultSavePathEnabled -> "由系统文件管理器决定初始位置"
+                        state.defaultSaveDirectoryName != null -> "保存时从 ${state.defaultSaveDirectoryName} 打开"
+                        else -> "已开启，尚未选择文件夹"
+                    },
+                    checked = state.defaultSavePathEnabled,
+                    onCheckedChange = { onAction(PockRefAction.SetDefaultSavePathEnabled(it)) },
+                )
+                Column {
+                    Text("默认保存路径", style = MaterialTheme.typography.titleSmall)
+                    Text(state.defaultSaveDirectoryName ?: "尚未选择文件夹",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        onClick = onChooseDefaultSaveDirectory,
+                        shape = MaterialTheme.shapes.small,
+                        contentPadding = PaddingValues(8.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = Dimens.MinTouchTarget),
+                    ) {
+                        Icon(Icons.Outlined.FolderOpen, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("选择文件夹")
+                    }
+                    if (state.defaultSaveDirectoryUri != null) {
+                        OutlinedButton(
+                            onClick = { onAction(PockRefAction.SetDefaultSaveDirectory(null, null)) },
+                            shape = MaterialTheme.shapes.small,
+                            contentPadding = PaddingValues(8.dp),
+                            modifier = Modifier.heightIn(min = Dimens.MinTouchTarget),
+                        ) { Text("清除选择") }
+                    }
+                }
+            }
+        }
+        item { SettingsGroup("设备输入") { SettingsSpenSection(state, onAction) } }
+        if (showUpdates) item { SettingsGroup("关于") { SettingsUpdateSection() } }
+    }
 }

@@ -14,6 +14,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.luminance
+import androidx.core.view.WindowCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pockref.app.data.AppPreferences
@@ -21,6 +25,7 @@ import com.pockref.app.data.CrashHandler
 import com.pockref.app.data.RecoverySessionManager
 import com.pockref.app.data.shouldRestoreBackup
 import com.pockref.app.model.SelectionMode
+import com.pockref.app.model.isCanvasOpen
 import com.pockref.app.spen.SpenButtonDetector
 import com.pockref.app.spen.SpenMotionEventBridge
 import com.pockref.app.ui.PockRefAction
@@ -188,6 +193,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             PockRefTheme(themeMode = state.themeMode, frostedGlassEnabled = state.frostedGlassEnabled) {
+                val backdrop = if (state.isCanvasOpen) state.backgroundColor else MaterialTheme.colorScheme.background
+                val lightBackdrop = backdrop.luminance() > 0.18f
+                LaunchedEffect(lightBackdrop) {
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = lightBackdrop
+                        isAppearanceLightNavigationBars = lightBackdrop
+                    }
+                }
                 PockRefApp(
                     state = state,
                     updateController = viewModel.appUpdateController,

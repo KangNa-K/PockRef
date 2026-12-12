@@ -1,8 +1,7 @@
 package com.pockref.app.ui.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,7 +26,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -67,57 +65,30 @@ internal val settingsTabSpecs: List<SettingsTabSpec> = listOf(
  ),
 )
 
-/**
- * Translucent segmented tabs let the popup's existing glass remain visible.
- * The selected tab inherits
- * [PockRefUiState.settingsTab] so the choice survives sheet
- * close/reopen within the same app session.
- */
 @Composable
 internal fun SettingsTabRow(
- selectedTab: SettingsTab,
- onTabSelected: (SettingsTab) -> Unit,
+    selectedTab: SettingsTab,
+    onTabSelected: (SettingsTab) -> Unit,
 ) {
- val colors = MaterialTheme.colorScheme
- val groupShape = RoundedCornerShape(16.dp)
- val itemShape = RoundedCornerShape(12.dp)
- Row(
- modifier = Modifier.fillMaxWidth()
- .padding(horizontal = 12.dp, vertical = 4.dp)
- .padding(bottom = 8.dp)
- .clip(groupShape)
- .background(colors.onSurface.copy(alpha = 0.04f))
- .border(1.dp, colors.outlineVariant.copy(alpha = 0.18f), groupShape)
- .selectableGroup()
- .testTag("settings_tabs")
- .padding(4.dp),
- horizontalArrangement = Arrangement.spacedBy(4.dp),
- ) {
- settingsTabSpecs.forEach { spec ->
- val selected = selectedTab == spec.tab
- val tint = if (selected) colors.primary else colors.onSurfaceVariant
- Row(
- modifier = Modifier.weight(1f).height(Dimens.MinTouchTarget)
- .clip(itemShape)
- .background(if (selected) colors.surface.copy(alpha = 0.64f) else Color.Transparent)
- .border(1.dp, if (selected) colors.outlineVariant.copy(alpha = 0.24f)
- else Color.Transparent, itemShape)
- .selectable(
- selected = selected,
- role = Role.Tab,
- onClick = { onTabSelected(spec.tab) },
- )
- .testTag("settings_tab_${spec.tab.name.lowercase()}"),
- horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
- verticalAlignment = Alignment.CenterVertically,
- ) {
- Icon(spec.icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
- Text(spec.label, color = tint, style = MaterialTheme.typography.labelLarge,
- fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
- maxLines = 1)
- }
- }
- }
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).selectableGroup().testTag("settings_tabs")) {
+        settingsTabSpecs.forEach { spec ->
+            val selected = selectedTab == spec.tab
+            Box(
+                modifier = Modifier.weight(1f).height(Dimens.MinTouchTarget)
+                    .clip(MaterialTheme.shapes.small)
+                    .selectable(selected, role = Role.Tab) { onTabSelected(spec.tab) }
+                    .testTag("settings_tab_${spec.tab.name.lowercase()}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(spec.label, style = MaterialTheme.typography.titleSmall,
+                    color = if (selected) colors.primary else colors.onSurface,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                if (selected) Box(Modifier.align(Alignment.BottomCenter).size(24.dp, 3.dp)
+                    .background(colors.primary, RoundedCornerShape(50)))
+            }
+        }
+    }
 }
 
 /**

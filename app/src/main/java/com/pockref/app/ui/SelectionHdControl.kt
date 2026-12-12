@@ -6,7 +6,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.BorderStroke
+import com.pockref.app.ui.theme.Dimens
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -14,7 +15,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -128,22 +128,17 @@ internal fun SelectionHdControl(
     rotationDegrees: Float = 0f,
 ) {
     val selected = state != OriginalResolutionSelectionState.OFF
-    val backgroundColor = if (selected) {
-        Color(0xFF1976D2)
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f)
-    }
-    val contentColor = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+    val colors = MaterialTheme.colorScheme
     val stateLabel = when (state) {
         OriginalResolutionSelectionState.OFF -> "关闭"
         OriginalResolutionSelectionState.MIXED -> "部分开启"
         OriginalResolutionSelectionState.ON -> "开启"
     }
 
-    Surface(
+    GlassSurface(
         onClick = onClick,
         modifier = modifier
-            .size(width = 52.dp, height = 44.dp)
+            .size(width = 52.dp, height = Dimens.MinTouchTarget)
             .graphicsLayer {
                 rotationZ = rotationDegrees
             }
@@ -152,10 +147,12 @@ internal fun SelectionHdControl(
                 stateDescription = stateLabel
             },
         shape = CircleShape,
-        color = backgroundColor,
-        contentColor = contentColor,
+        role = GlassRole.Popup,
+        border = BorderStroke(1.dp, if (selected) colors.primary else colors.outlineVariant),
+        color = if (selected) colors.primaryContainer else colors.surface,
+        contentColor = if (selected) colors.onPrimaryContainer else colors.onSurface,
         tonalElevation = 0.dp,
-        shadowElevation = 2.dp,
+        shadowElevation = 0.dp,
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
@@ -179,5 +176,5 @@ internal fun SelectionHdControl(
 }
 
 private const val CONTROL_WIDTH_PX = 52f
-private const val CONTROL_HEIGHT_PX = 44f
+private const val CONTROL_HEIGHT_PX = 48f
 private const val CONTROL_INSET_PX = 8f

@@ -14,10 +14,6 @@ import androidx.compose.ui.unit.dp
  * Conventions used by every chrome element:
  *   - EdgeInset: 16dp from the nearest window edge (top,
  *     bottom, leading, trailing all the same)
- *   - ChromeCornerRadius: 12dp — Material 3 medium shape,
- *     default, matches the top toolbar's pre-existing value
- *   - ChromeSurfaceAlpha: 0.92f — frosted-glass tint on top
- *     of the canvas
  *   - ChromeBorderWidth: 1dp — sub-1dp tonalElevation panels
  *     (minimap) get a hairline border so they still read as
  *     a discrete surface on light backgrounds
@@ -28,7 +24,7 @@ object Dimens {
     val SettingsWindowMaxWidth = 760.dp
     val SettingsContentMaxWidth = 560.dp
     val SettingsNavigationWidth = 120.dp
-    val SettingsContentInset = 24.dp
+    val SettingsContentInset = 16.dp
     const val SettingsWindowHeightFraction = 0.84f
 
     /** All floating elements get exactly this from the nearest edge. */
@@ -90,10 +86,16 @@ object Dimens {
     val MinTouchTarget = 48.dp
 
     /** Corner radius for every chrome surface (toolbar, minimap, FAB). M3 medium shape. */
-    val ChromeCornerRadius = 12.dp
+    val ChromeCornerRadius = 14.dp
+    val PanelCornerRadius = 20.dp
+    val ButtonCornerRadius = 10.dp
+    val ToolbarIcon = 22.dp
+    val GridGap = 16.dp
+    val TabletCoverMin = 176.dp
+    val CompactCoverMin = 136.dp
 
     /** Surface alpha for "frosted glass" floating chrome. */
-    const val ChromeSurfaceAlpha = 0.92f
+    const val ChromeSurfaceAlpha = 0.72f
 
     /** Hairline border for low-elevation panels. */
     val ChromeBorderWidth = 1.dp
@@ -117,8 +119,6 @@ object Dimens {
      * draggable floating crop layer).
      *
      * Values mirror the M3 spec for large component bottom sheets:
-     *   - 28dp top corners — M3 sheet standard (vs the 12dp
-     *     [ChromeCornerRadius] used for cards / chrome panels)
      *   - 560dp max width on tablets so the sheet doesn't
      *     stretch to full landscape screen width (~1750dp on
      *     SM-X810); centered horizontally inside the parent Box
@@ -127,51 +127,13 @@ object Dimens {
      *   - 0dp tonalElevation — M3 sheet default (a flat solid
      *     surface, no tonal tint over the canvas image)
      */
-    val SheetCornerRadius = 28.dp
+    val SheetCornerRadius = 24.dp
     val SheetMaxWidth = 560.dp
     val SheetHandleWidth = 32.dp
     val SheetHandleHeight = 4.dp
 
-    // ── Card / dialog / chip corner-radius tier ─────────────────────
-    //
-    // 5-tier corner-radius scale (P0 chrome unify, 2026-06-11):
-    //
-    //   PillCornerRadius (pill / 999dp)
-    //     └─ fully-rounded stadium shape for status tags, the
-    //        SelectionModeToggle chip row, drag handles, the
-    //        "锁定" badge in the selection sheet header
-    //   DialogCornerRadius (24dp)
-    //     └─ fullscreen modal dialogs / completion overlays
-    //        (Practice "练习完成" Surface, the 360dp optimization
-    //        Card). 4dp less than [SheetCornerRadius] so an
-    //        in-canvas dialog reads slightly "tighter" than a
-    //        bottom sheet pinned to the screen edge.
-    //   SheetCornerRadius (28dp) ← existing
-    //     └─ bottom sheet top corners (SelectionBottomSheet,
-    //        CropOverlay toolbar). M3 spec for large component
-    //        bottom sheets.
-    //   CardCornerRadius (16dp)
-    //     └─ mid-size embedded cards / dialog cards (EmptyCanvas
-    //        State hero card, the "优化中 / 已暂停" 360dp Card).
-    //        Sits between the 12dp chrome and the 24dp dialog
-    //        tiers so the visual hierarchy reads as
-    //        chrome < card < sheet ≈ dialog.
-    //   ChromeCornerRadius (12dp) ← existing
-    //     └─ every floating chrome surface (top toolbar, minimap
-    //        panel, FAB, global lock button, the long-press
-    //        minimap slider). M3 medium shape.
-    //   ChipCornerRadius (8dp)
-    //     └─ inline chips / list-item tiles / HSV swatches /
-    //        Settings title-edit field. The "smallest" surface
-    //        tier; pairs naturally with M3 small shape.
-    //
-    // Callers must pick the tier that matches the SURFACE'S
-    // VISUAL ROLE, not its size. A 30dp HSV swatch and a 64dp
-    // Recent-file-grid tile both live in the [ChipCornerRadius]
-    // tier because they read as "list item / picker", not
-    // "chrome / dialog".
     const val PillCornerRadius = 999
     val DialogCornerRadius = 24.dp
     val CardCornerRadius = 16.dp
-    val ChipCornerRadius = 8.dp
+    val ChipCornerRadius = ButtonCornerRadius
 }

@@ -651,7 +651,7 @@ private fun PracticeFinishedOverlay(
                 // [Dimens.SheetCornerRadius] = 28dp.
                 shape = RoundedCornerShape(Dimens.DialogCornerRadius),
                 tonalElevation = 6.dp,
-                shadowElevation = 8.dp,
+                shadowElevation = 0.dp,
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 40.dp, vertical = 32.dp),

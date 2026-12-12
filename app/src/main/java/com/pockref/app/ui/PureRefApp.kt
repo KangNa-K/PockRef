@@ -33,12 +33,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import android.util.Log
@@ -86,6 +84,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Brush
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.automirrored.rounded.RotateLeft
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
@@ -102,19 +114,14 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Crop
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.FlipToBack
 import androidx.compose.material.icons.rounded.FlipToFront
-import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LinearScale
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 // LockOpen import: V_NOW the single-image-locked
@@ -129,15 +136,12 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 // the old line 1312; now that branch also uses Lock with
 // active=allLocked.
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Rotate90DegreesCw
-import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.SwapVert
@@ -145,7 +149,6 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomInMap
 import androidx.compose.material.icons.rounded.ZoomOut
-import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.VerticalAlignTop
@@ -156,12 +159,12 @@ import androidx.compose.material.icons.rounded.AlignHorizontalRight
 import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwipeRight
-import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
+import com.pockref.app.ui.theme.StudioMotion
+import com.pockref.app.ui.theme.SelectionBlue
+import com.pockref.app.ui.theme.SelectionEdge
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Card
@@ -178,7 +181,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -222,7 +224,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -261,6 +262,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -335,7 +337,6 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
-import androidx.compose.material.icons.rounded.Settings
 import com.pockref.app.model.AlignMode
 import com.pockref.app.R
 import com.pockref.app.data.ImageDecodePolicy
@@ -451,7 +452,7 @@ private const val ROTATE_THRESHOLD = ROTATE_THRESHOLD_DEG
 // decoration, and would lose its meaning if it shifted
 // with the user's light/dark choice.
 private val LockedStrokeColor: Color = Color(0xFFE57373)
-private val LockedGlowColor: Color = Color(0x55E57373)
+private val LockedGlowColor: Color = Color(0x26E57373)
 
 // V_NOW (2026-06-10 user spec "启动页 pockref 字体要
 // 圆润些"): use Google Fonts' Nunito via the Downloadable
@@ -1193,9 +1194,6 @@ fun PockRefApp(
     // [CanvasPanel] / [EmptyCanvasState] for the "Import" /
     // "Open" buttons. V_NOW: 顶栏只保留 标题 / 撤回 / 重做 /
     // 关闭 — Save / Import / 3-dots / BoxSelectToggle 都下线。
-    // [onImport] + [onOpenScene] 现在只接到导入来源下拉菜单
-    // (onPickFiles / onOpenScene),[onSaveScene] 只接到右下角
-    // 操作面板;[CanvasPanel] 不再接收这三个回调。
     val onImport: () -> Unit = { importLauncher.launch(arrayOf("image/*")) }
     // V_NOW: open-scene picker accepts the dedicated .pur
     // MIME plus the legacy `application/octet-stream` (so
@@ -1265,6 +1263,12 @@ fun PockRefApp(
         }
     }
     val chromeDensity = LocalDensity.current
+    val boardFade = animateFloatAsState(
+        if (state.isCanvasOpen) 0f else 1f,
+        tween(if (state.isCanvasOpen) StudioMotion.Enter else 0, easing = StudioMotion.EaseOut),
+        label = "board-open",
+    )
+    val libraryBackground = MaterialTheme.colorScheme.background
     // Snackbar surface for runtime errors emitted by the ViewModel. We use a
     // remember-durable host and pump the flow inside a LaunchedEffect that
     // also calls PockRefAction.ConsumeError on dismiss so the VM can clear
@@ -1290,6 +1294,12 @@ fun PockRefApp(
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
+                .drawWithContent {
+                    drawContent()
+                    if (state.isCanvasOpen && boardFade.value > 0f) {
+                        drawRect(libraryBackground, alpha = boardFade.value)
+                    }
+                }
                 // V_NOW (2026-06-10, "sheet 点击空白处关闭"):
                 // a "tap outside to dismiss" detector on
                 // the outer BoxWithConstraints. Active
@@ -1435,6 +1445,8 @@ fun PockRefApp(
         ) {
             val actionPanelBottomInset = Dimens.CornerInset
             CanvasPanel(
+                onOpenScene = onOpenScene,
+                showMinimap = showFloatingWindowButton,
                 layerPanelBottomInset = actionPanelBottomInset,
                 layerPanelExpanded = layerPanelExpanded,
                 onLayerPanelExpandedChange = { layerPanelExpanded = it },
@@ -1542,6 +1554,7 @@ fun PockRefApp(
             if (chromePolicy.showActionPanel) {
                 BottomRightActionPanel(
                     settingsOpen = state.settingsSheetOpen,
+                    layersOpen = layerPanelExpanded,
                     showLayerButton = chromePolicy.showLayerPanel,
                     onOpenLayers = { layerPanelExpanded = !layerPanelExpanded },
                     bottomInset = actionPanelBottomInset,
@@ -1716,7 +1729,7 @@ fun PockRefApp(
                 // bottom-left minimap, bottom-right action panel)
                 // all share the 24dp CornerInset token so their
                 // adjacent edges line up regardless of content size.
-                parentMaxWidth = maxWidth,
+                parentMaxWidth = if (chromePolicy.showGlobalLock) maxWidth - Dimens.BottomPanelChromeSize - 8.dp else maxWidth,
                 // V_NOW: bumped from [Dimens.EdgeInset] (16dp) to
                 // [Dimens.CornerInset] (24dp) for both top + start
                 // — the three corner chrome elements now share the
@@ -1777,8 +1790,8 @@ fun PockRefApp(
             //     so the active state has the same
             //     "primary action" depth as the FAB.
             //   - Icon: 24dp, same as the FAB. We use
-            //     [Icons.Rounded.Lock] when the global
-            //     lock is on, [Icons.Rounded.LockOpen]
+            //     [Icons.Outlined.Lock] when the global
+            //     lock is on, [Icons.Outlined.LockOpen]
             //     when off — both from the same icon
             //     family, same 24dp, same tint, same
             //     horizontal padding inside the box. The
@@ -2039,9 +2052,11 @@ fun PockRefApp(
 }
 
 @Composable
-    private fun CanvasPanel(
+private fun CanvasPanel(
     state: PockRefUiState,
     onAction: (PockRefAction) -> Unit,
+    onOpenScene: () -> Unit,
+    showMinimap: Boolean,
     hoverProgress: Float,
     pinnedHoverPreview: MutableState<PinnedHoverPreview?>,
     colorSamplerLens: MutableState<ColorSamplerLens?>,
@@ -2096,15 +2111,15 @@ fun PockRefApp(
     // deriving it here keeps the signature of
     // [CanvasPanel] short.
     val isLockEngaged = state.globalImageLock || state.lockCanvasFrozen
+    val minimapVisible = showMinimap && chromePolicy.showLayerPanel && !layerPanelExpanded &&
+        !state.settingsSheetOpen && !state.practiceConfigSheetOpen
     Box(
         modifier
             .fillMaxSize()
     ) {
         PockRefCanvas(
             state = state,
-            modifier = Modifier.fillMaxSize().glassBackdropSource(
-                enabled = state.isCanvasOpen && state.practiceState == null,
-            ),
+            modifier = Modifier.fillMaxSize(),
             onAction = onAction,
             hoverProgress = hoverProgress,
             pinnedHoverPreview = pinnedHoverPreview,
@@ -2161,6 +2176,7 @@ fun PockRefApp(
             EmptyCanvasState(
                 state = state,
                 onAction = onAction,
+                onOpenScene = onOpenScene,
                 onOpenBlankCanvas = { onAction(PockRefAction.OpenBlankCanvas) },
                 onLogExportFab = { showLogExportFab.value = true },
                 modifier = Modifier.align(Alignment.Center),
@@ -2282,6 +2298,7 @@ fun PockRefApp(
                 SelectionBottomSheet(
                     state = state,
                     onAction = onAction,
+                    reserveMinimapSpace = minimapVisible && !state.minimapCollapsed,
                     gifPlaybackSources = gifPlaybackSources,
                     gifPlaybackStates = gifPlaybackStates,
                     selectedGifPlaybackImageId = selectedGifPlaybackImageId,
@@ -2445,7 +2462,6 @@ fun PockRefApp(
   )
  }
             }
-            // Bottom-left layer navigator for the current .pur scene.
             if (chromePolicy.showLayerPanel) {
                 // V_NOW: wrap in BoxWithConstraints so the
                 // drag-clamping math below can read the
@@ -2459,6 +2475,9 @@ fun PockRefApp(
                 BoxWithConstraints(modifier = Modifier
                     .fillMaxSize(),
                 ) {
+                    if (minimapVisible && maxWidth >= 320.dp && maxHeight >= 320.dp) {
+                        MinimapChrome(state, onAction, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+                    }
                     CanvasLayersChrome(
                         bottomInset = layerPanelBottomInset,
                         expandedOverride = layerPanelExpanded,
@@ -2533,7 +2552,7 @@ fun PockRefApp(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            Icons.Rounded.Image,
+                            Icons.Outlined.Image,
                             contentDescription = null,
                             tint = Color(0xFF42A5F5),
                             modifier = Modifier.size(24.dp),
@@ -2567,9 +2586,9 @@ private fun TopToolbar(
     parentMaxWidth: Dp = Dp.Infinity,
     onWidthChanged: (Int) -> Unit = {},
 ) {
-    val toolbarModifier = if (parentMaxWidth != Dp.Infinity && parentMaxWidth > 0.dp) {
+    val toolbarModifier = if (parentMaxWidth != Dp.Infinity) {
         modifier.widthIn(
-            max = (parentMaxWidth - Dimens.CornerInset * 2).coerceAtLeast(0.dp),
+            max = (parentMaxWidth - Dimens.CornerInset * 2).coerceAtLeast(Dimens.MinTouchTarget),
         )
     } else {
         modifier
@@ -2581,7 +2600,7 @@ private fun TopToolbar(
             .testTag("canvas-top-toolbar"),
         shape = RoundedCornerShape(Dimens.ChromeCornerRadius),
         tonalElevation = 0.dp,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = Dimens.ChromeSurfaceAlpha),
+        color = MaterialTheme.colorScheme.surface,
         border = androidx.compose.foundation.BorderStroke(
             width = 1.dp,
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
@@ -2591,9 +2610,9 @@ private fun TopToolbar(
             Row(
                 modifier = Modifier
                     .height(Dimens.TopToolbarHeight)
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 ToolbarIconButton(
                     imageVector = Icons.Rounded.Close,
@@ -2616,7 +2635,7 @@ private fun TopToolbar(
                 )
                 if (showFloatingWindowButton) {
                     ToolbarIconButton(
-                        imageVector = Icons.Rounded.PictureInPictureAlt,
+                        imageVector = Icons.Outlined.PictureInPictureAlt,
                         contentDescription = "悬浮窗",
                         onClick = onEnterFloatingWindow,
                     )
@@ -2634,7 +2653,7 @@ private fun TopToolbar(
             ) {
                 Column(
                     modifier = Modifier.width(
-                        if (showFloatingWindowButton) 224.dp else 180.dp,
+                        Dimens.MinTouchTarget * (if (showFloatingWindowButton) 5 else 4) + 8.dp,
                     ),
                 ) {
                     ImportSourceMenuItem(
@@ -2720,6 +2739,7 @@ private fun ImportSourceMenuItem(
 internal fun SelectionBottomSheet(
     state: PockRefUiState,
     onAction: (PockRefAction) -> Unit,
+    reserveMinimapSpace: Boolean = false,
     gifPlaybackSources: androidx.compose.runtime.snapshots.SnapshotStateMap<String, GifPlaybackSource>,
     gifPlaybackStates: androidx.compose.runtime.snapshots.SnapshotStateMap<String, GifPlaybackState>,
     selectedGifPlaybackImageId: String?,
@@ -2733,6 +2753,10 @@ internal fun SelectionBottomSheet(
     }
     val selectedCount = state.selectedImageIds.size
     if (selectedCount == 0 && state.editingGroupId == null) return
+    val reveal = remember { Animatable(0f) }
+    LaunchedEffect(reveal) {
+        reveal.animateTo(1f, tween(StudioMotion.Switch, easing = StudioMotion.EaseOut))
+    }
     val selectedGroups = state.selectedGroups
     val selectedGroup = state.selectedGroups.singleOrNull()
     val editingGroup = state.editingGroupId?.let { id -> state.groups.firstOrNull { it.id == id } }
@@ -2782,7 +2806,7 @@ internal fun SelectionBottomSheet(
             onAction(PockRefAction.FlipHorizontal)
         },
         SheetActionSpec(
-            if (allSelectedLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+            if (allSelectedLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
             if (allSelectedLocked) "解锁" else "锁定",
             allSelectedLocked,
         ) {
@@ -2791,7 +2815,7 @@ internal fun SelectionBottomSheet(
         SheetActionSpec(Icons.Rounded.Contrast, "灰度", allGrayscale) {
             onAction(PockRefAction.ConvertToGrayscale)
         },
-        SheetActionSpec(Icons.Rounded.Delete, "删除", false, tint = MaterialTheme.colorScheme.error) {
+        SheetActionSpec(Icons.Outlined.Delete, "删除", false, tint = MaterialTheme.colorScheme.error) {
             onAction(PockRefAction.DeleteSelected)
         },
     )
@@ -2845,7 +2869,7 @@ internal fun SelectionBottomSheet(
                 onAction(PockRefAction.DuplicateSelected)
             },
             SheetActionSpec(
-                icon = if (allSelectedLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                icon = if (allSelectedLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
                 label = if (allSelectedLocked) "已锁定" else "锁定",
                 active = allSelectedLocked,
             ) {
@@ -2854,13 +2878,13 @@ internal fun SelectionBottomSheet(
             SheetActionSpec(Icons.Rounded.Contrast, "灰度", allGrayscale) {
                 onAction(PockRefAction.ConvertToGrayscale)
             },
-            SheetActionSpec(Icons.Rounded.Timer, "速写练习", false) {
+            SheetActionSpec(Icons.Outlined.Timer, "速写练习", false) {
                 onAction(PockRefAction.OpenPracticeConfigSheet)
             },
-            SheetActionSpec(Icons.Rounded.Image, "导出", false) {
+            SheetActionSpec(Icons.Outlined.Image, "导出", false) {
                 onAction(PockRefAction.ExportSelected)
             },
-            SheetActionSpec(Icons.Rounded.Delete, "删除", false, tint = MaterialTheme.colorScheme.error) {
+            SheetActionSpec(Icons.Outlined.Delete, "删除", false, tint = MaterialTheme.colorScheme.error) {
                 onAction(PockRefAction.DeleteSelected)
             },
         )
@@ -2871,7 +2895,7 @@ internal fun SelectionBottomSheet(
                 onAction(PockRefAction.DuplicateSelected)
             },
             SheetActionSpec(
-                icon = if (allSelectedLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                icon = if (allSelectedLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
                 label = if (allSelectedLocked) "已锁定" else "锁定",
                 active = allSelectedLocked,
             ) {
@@ -2881,7 +2905,7 @@ internal fun SelectionBottomSheet(
                 onAction(PockRefAction.ConvertToGrayscale)
             },
             SheetActionSpec(
-                icon = Icons.Rounded.Star,
+                icon = if (currentSingleId != null && state.coverImageId == currentSingleId) Icons.Rounded.Star else Icons.Outlined.StarBorder,
                 label = "设为封面",
                 active = currentSingleId != null &&
                     state.coverImageId == currentSingleId,
@@ -2892,10 +2916,10 @@ internal fun SelectionBottomSheet(
                     onAction(PockRefAction.SetAsCover(next))
                 }
             },
-            SheetActionSpec(Icons.Rounded.Image, "导出", false) {
+            SheetActionSpec(Icons.Outlined.Image, "导出", false) {
                 onAction(PockRefAction.ExportSelected)
             },
-            SheetActionSpec(Icons.Rounded.Delete, "删除", false, tint = MaterialTheme.colorScheme.error) {
+            SheetActionSpec(Icons.Outlined.Delete, "删除", false, tint = MaterialTheme.colorScheme.error) {
                 onAction(PockRefAction.DeleteSelected)
             },
         )
@@ -2904,7 +2928,7 @@ internal fun SelectionBottomSheet(
         if (!state.requiresGroupFlattening) {
             if (state.editingGroupId != null) {
                 add(SheetActionSpec(Icons.Rounded.Close, "完成组内编辑", false) { onAction(PockRefAction.ExitGroup) })
-                if (selectedCount > 0) add(SheetActionSpec(Icons.Rounded.Layers, "移出组", false) {
+                if (selectedCount > 0) add(SheetActionSpec(Icons.Outlined.Layers, "移出组", false) {
                     onAction(PockRefAction.RemoveSelectedFromGroup)
                 })
             } else if (selectedGroup != null) {
@@ -2927,7 +2951,7 @@ internal fun SelectionBottomSheet(
             }
         }
     }
-    val exportAction = SheetActionSpec(Icons.Rounded.Image, "导出", false) { onAction(PockRefAction.ExportSelected) }
+    val exportAction = SheetActionSpec(Icons.Outlined.Image, "导出", false) { onAction(PockRefAction.ExportSelected) }
     val fullActions = groupActions + when {
         state.requiresGroupFlattening -> listOf(exportAction)
         isLockedPanel -> quickActions + exportAction
@@ -2940,19 +2964,28 @@ internal fun SelectionBottomSheet(
         // Center tablet controls with equal clearance for both corner panels.
         val cornerClearance = Dimens.CornerInset + Dimens.BottomPanelChromeSize + 8.dp
         val centerToolbar = maxWidth >= 600.dp
-        val startInset = if (centerToolbar) cornerClearance else Dimens.CornerInset
-        val availableToolbarWidth = (maxWidth - startInset - cornerClearance).coerceAtLeast(0.dp)
+        val startInset = when {
+            !centerToolbar -> Dimens.CornerInset
+            reserveMinimapSpace && maxHeight >= 320.dp -> Dimens.CornerInset + MINIMAP_PANEL_MAX_DP + 8.dp
+            else -> cornerClearance
+        }
+        val endInset = if (maxWidth >= 960.dp) startInset else cornerClearance
+        val availableToolbarWidth = (maxWidth - startInset - endInset).coerceAtLeast(0.dp)
         val posterizeWidth = 240.dp * LocalDensity.current.fontScale
         Column(
             modifier = Modifier
                 .align(if (centerToolbar) Alignment.BottomCenter else Alignment.BottomStart)
                 .padding(
                     start = startInset,
-                    end = cornerClearance,
+                    end = endInset,
                     top = Dimens.EdgeInset,
                     bottom = Dimens.CornerInset,
                 )
                 .widthIn(max = availableToolbarWidth)
+                .graphicsLayer {
+                    alpha = reveal.value
+                    translationY = (1f - reveal.value) * 6.dp.toPx()
+                }
                 .onSizeChanged { size ->
                     onChromeHeightChanged(with(density) { size.height.toDp() })
                 },
@@ -3022,9 +3055,13 @@ internal fun SelectionBottomSheet(
                             .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        fullActions.forEach { spec ->
+                        fullActions.forEachIndexed { index, spec ->
+                            val startsGroup = index == groupActions.size ||
+                                (!isLockedPanel && index == groupActions.size + row1.size) ||
+                                spec.icon == Icons.Outlined.Image || spec.tint != null
+                            if (index > 0 && startsGroup) Spacer(Modifier.width(8.dp))
                             SheetActionButton(
                                 icon = spec.icon,
                                 label = spec.label,
@@ -3290,72 +3327,11 @@ internal fun SheetActionButton(
     onLongClick: (() -> Unit)? = null,
 ) {
     val resolvedTint = tint ?: if (active) MaterialTheme.colorScheme.primary
-    else MaterialTheme.colorScheme.onSurfaceVariant
+    else MaterialTheme.colorScheme.onSurface
     Column(
         modifier = modifier
-            // V_NOW (S-03 / a11y heuristic "User control
-            // and freedom"): enforce a 48dp minimum touch
-            // target on the OUTER height of the button.
-            // `defaultMinSize` (vs `heightIn(min =)`) lets
-            // Compose honour the incoming `modifier` first
-            // and only bumps the height when it's below
-            // 48dp. The caller passes `Modifier.weight(1f)`
-            // from the parent's Row, and we don't want to
-            // fight that.
-            //
-            // The KDoc previously claimed "48dp minimum
-            // touch target is enforced by
-            // `minimumInteractiveComponentSize` in the
-            // parent Box's modifier chain" — but no caller
-            // actually wraps the Column in that helper.
-            // Without it, the button's outer height lands
-            // at ~40dp (4dp padding + 18dp icon + 2dp gap
-            // + 11sp label + 4dp padding ≈ 39dp) which is
-            // BELOW WCAG 2.5.5 / Apple HIG's 44pt minimum
-            // and well below M3's 48dp recommendation.
-            // Fingers wider than 16dp hit two buttons at
-            // once; system font scale 1.3x / 1.5x pushes
-            // the label to a second line and the button
-            // grows asymmetrically.
-            .defaultMinSize(minHeight = 48.dp)
-            // P2 (2026-06-11 chrome unify): bumped from
-            // 10dp outlier to [Dimens.ChromeCornerRadius]
-            // (12dp) so the selection-toolbar item reads
-            // as the same visual family as the chrome
-            // surfaces (toolbar / minimap / FAB / lock).
-            .clip(RoundedCornerShape(Dimens.ChromeCornerRadius))
-            // V_NOW (S-04): combinedClickable when
-            // onLongClick is provided, plain clickable
-            // otherwise. combinedClickable is the
-            // canonical M3 path for click + long-press;
-            // using it keeps the implementation trivial.
-            .then(
-                if (onLongClick != null) {
-                    Modifier.combinedClickable(
-                        enabled = enabled,
-                        onClick = onClick,
-                        onLongClick = onLongClick,
-                    )
-                } else {
-                    Modifier.clickable(enabled = enabled, onClick = onClick)
-                },
-            )
-            .background(
-                if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-                else Color.Transparent,
-            )
-            // V_NOW (A+按钮重分类 — compact 40dp): was
-            // 12dp vertical / 4dp horizontal (old 64dp
-            // button). Now 4dp vertical / 2dp horizontal
-            // so the total content height lands at ~40dp
-            // (4+18+2+ 11sp label ≈ 35dp + 5dp slack).
-            // Matches M3 `IconButtonDefaults.smallIconButtonSize`
-            // (40dp) which is the toolbar icon button
-            // standard. The 48dp minimum touch target is
-            // enforced by `defaultMinSize(minHeight = 48.dp)`
-            // ABOVE — the padding here is the CONTENT
-            // padding inside that 48dp minimum, so the
-            // outer clickable region is always ≥48dp tall.
+            .defaultMinSize(minHeight = Dimens.MinTouchTarget)
+            .studioAction(enabled, active, onLongClick, onClick)
             .padding(vertical = 4.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = if (showLabel) Arrangement.spacedBy(2.dp) else Arrangement.Center,
@@ -3364,7 +3340,7 @@ internal fun SheetActionButton(
             imageVector = icon,
             contentDescription = label,
             tint = resolvedTint.copy(alpha = resolvedTint.alpha * if (enabled) 1f else 0.38f),
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(Dimens.ToolbarIcon),
         )
         if (showLabel) {
             Text(
@@ -4191,24 +4167,11 @@ private fun BoxScope.CropOverlay(
             //     (the full upper area), not here, so
             //     that touch events at the layer's edges
             //     (where crop handles sit) are received.
-            //     The [shadow] / [background] / [clip]
-            //     chain applies the iOS-PiP card
-            //     silhouette. The 16dp shadow
-            //     is decorative (no layout cost); with
-            //     [clip = false] it would otherwise show
-            //     rectangular corners outside the rounded
-            //     clip, so we pass the matching shape
-            //     explicitly.
             Box(
                 modifier = Modifier
                     .size(
                         width = layerW,
                         height = layerH,
-                    )
-                    .shadow(
-                        elevation = 16.dp,
-                        shape = RoundedCornerShape(Dimens.ChromeCornerRadius),
-                        clip = false,
                     )
                     .background(
                         color = MaterialTheme.colorScheme.surface,
@@ -4346,23 +4309,7 @@ private fun BoxScope.CropOverlay(
             drawRect(color = Color.Black.copy(alpha = 0.3f), topLeft = Offset(cR, 0f), size = Size(size.width - cR, size.height))
             drawRect(color = Color.Black.copy(alpha = 0.3f), topLeft = Offset(cL, 0f), size = Size(cW, cT))
             drawRect(color = Color.Black.copy(alpha = 0.3f), topLeft = Offset(cL, cB), size = Size(cW, size.height - cB))
-            // V_NOW (2026-06-11, user spec "裁切框 ... 蓝色边框"
-            // + reference screenshot): crop selection border is
-            // now M3 primary blue (was white) — matches the
-            // blue inner ring of the corner handles (the
-            // [Color(0xFF2196F3)] two lines below) so the
-            // visual language is "blue = crop selection" across
-            // the border + handles. Border width bumped from
-            // 2f → 3f so it reads as a deliberate selection
-            // (the 2f white border was previously nearly
-            // invisible against the dimmed surrounding
-            // image).
-            drawRect(
-                color = Color(0xFF2196F3),
-                topLeft = Offset(cL, cT),
-                size = Size(cW, cH),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3f),
-            )
+            drawSelectionBorder(Offset(cL, cT), Size(cW, cH))
             val gridColor = Color.White.copy(alpha = 0.35f)
             for (i in 1..2) {
                 val fx = cL + cW * i / 3f
@@ -4399,8 +4346,7 @@ private fun BoxScope.CropOverlay(
                 Offset(cR, cB),
             )
             handlePositions.forEach { pos ->
-                drawCircle(color = Color.White, radius = handleRadius, center = pos)
-                drawCircle(color = Color(0xFF2196F3), radius = handleRadius - 3f, center = pos)
+                drawSelectionHandle(pos, handleRadius)
             }
         }
         }
@@ -4671,23 +4617,9 @@ private fun BoxScope.MinimapChrome(
     val density = LocalDensity.current
     val cornerInsetPx = with(density) { Dimens.CornerInset.toPx() }
     val estimatedMinimapSize = with(density) { 200.dp.toPx() }
-    // Auto-hide the minimap when the selection sheet would
-    // visually overlap it. The sheet is BottomCenter-aligned
-    // with widthIn(max = SheetMaxWidth); the minimap sits at
-    // BottomStart with CornerInset padding. If the minimap's
-    // right edge extends past the sheet's left edge, hide the
-    // entire minimap chrome so the bottom row stays clean.
-    // V_NOW (2026-06-11): converted to dp-based calculation
-    // (matching the FAB overlap fix above) to avoid subtle
-    // px/dp confusion. All values are in dp; [parentWidth]
-    // (px from BoxWithConstraints) is converted once at the
-    // top of the block.
-    if (state.selectedImageIds.isNotEmpty()) {
+    if (state.selectedImageIds.isNotEmpty() || state.editingGroupId != null) {
         val parentWidthDp = with(density) { parentWidth.toDp() }
-        val sheetWidthDp = minOf(parentWidthDp, Dimens.SheetMaxWidth)
-        val sheetLeftDp = (parentWidthDp - sheetWidthDp) / 2
-        val minimapRightDp = Dimens.CornerInset + 200.dp
-        if (minimapRightDp > sheetLeftDp) return
+        if (parentWidthDp < 600.dp) return
     }
 
     // Effective position with bounds clamping. The persisted
@@ -4938,12 +4870,8 @@ private fun BoxScope.MinimapChrome(
             // as the minimap collapsed state. Single-tap or
             // double-tap expands back to the slider.
             val edge = state.minimapDockEdge
-            val isHorizontalEdge = edge == com.pockref.app.model.MinimapDockEdge.TOP ||
-                edge == com.pockref.app.model.MinimapDockEdge.BOTTOM
-            val touchWidthDp = if (isHorizontalEdge) Dimens.BottomPanelChromeSize else 32.dp
-            val touchHeightDp = if (isHorizontalEdge) 32.dp else Dimens.BottomPanelChromeSize
-            val touchWidthPx = with(density) { touchWidthDp.toPx() }
-            val touchHeightPx = with(density) { touchHeightDp.toPx() }
+            val touchWidthPx = with(density) { Dimens.MinTouchTarget.toPx() }
+            val touchHeightPx = touchWidthPx
             Box(
                 modifier = Modifier
                     .offset {
@@ -5039,6 +4967,8 @@ private fun BoxScope.MinimapChrome(
                             onDoubleTap = {
                                 val pos = localPosition.value
                                 val nearestEdge = when {
+                                    state.minimapPosition == Offset.Unspecified ->
+                                        com.pockref.app.model.MinimapDockEdge.NONE
                                     pos.x < currentParentWidth / 2f ->
                                         com.pockref.app.model.MinimapDockEdge.LEFT
                                     else ->
@@ -5123,12 +5053,8 @@ private fun BoxScope.MinimapChrome(
         // (same as the auto-layout FAB height for
         // horizontal alignment), 32dp along the short
         // axis. These vary by edge direction.
-        val isHorizontalEdge = edge == com.pockref.app.model.MinimapDockEdge.TOP ||
-            edge == com.pockref.app.model.MinimapDockEdge.BOTTOM
-        val touchWidthDp = if (isHorizontalEdge) Dimens.BottomPanelChromeSize else 32.dp
-        val touchHeightDp = if (isHorizontalEdge) 32.dp else Dimens.BottomPanelChromeSize
-        val touchWidthPx = with(density) { touchWidthDp.toPx() }
-        val touchHeightPx = with(density) { touchHeightDp.toPx() }
+        val touchWidthPx = with(density) { Dimens.MinTouchTarget.toPx() }
+        val touchHeightPx = touchWidthPx
         androidx.compose.foundation.layout.Box(
             modifier = Modifier
                 // V_NOW (lag fix — REVISED, same
@@ -5385,6 +5311,8 @@ private fun BoxScope.MinimapChrome(
                             zoomSliderActive.value = false
                             val pos = localPosition.value
                             val nearestEdge = when {
+                                state.minimapPosition == Offset.Unspecified ->
+                                    com.pockref.app.model.MinimapDockEdge.NONE
                                 pos.x < currentParentWidth / 2f ->
                                     com.pockref.app.model.MinimapDockEdge.LEFT
                                 else ->
@@ -5669,6 +5597,7 @@ private fun Modifier.verticalLayoutSwap() = this.layout { measurable, constraint
 private fun EmptyCanvasState(
     state: PockRefUiState,
     onAction: (PockRefAction) -> Unit,
+    onOpenScene: () -> Unit,
     onOpenBlankCanvas: () -> Unit,
     modifier: Modifier = Modifier,
     // V_NOW (2026-06-16 user feedback "把导出日志按钮改成默认
@@ -5694,95 +5623,21 @@ private fun EmptyCanvasState(
     // appearing IS the affordance, the spec doesn't ask
     // for an intermediate confirmation.
     val pockrefIconTapCount = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    Surface(
-        modifier = modifier.widthIn(max = 520.dp).glassBackdropSource(),
-        // P1 (2026-06-11 chrome unify): mid-size card
-        // tier (sits between 12dp chrome and 24dp dialog).
-        shape = RoundedCornerShape(Dimens.CardCornerRadius),
-        tonalElevation = 2.dp,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
-    ) {
-        Column(
-            modifier = Modifier.padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                "PockRef",
-                // V_NOW (2026-06-16 user spec "把导出日志按钮
-                // 改成默认不显示,点 pockref 图标 7 次后才
-                // 会显示"): the title doubles as the
-                // easter-egg activator. `clickable` on a Text
-                // is the standard pattern (the Text itself has
-                // no internal hit-rect, so a Modifier
-                // extension is required). The `clip` /
-                // `clickable` order: clip first, then clickable,
-                // so the ripple is bounded to the text glyph
-                // region (no overflow into the surrounding
-                // card padding — which would visually look
-                // like a "card is tappable" affordance and
-                // confuse the user about the actual card
-                // chrome). The counter is the local
-                // `pockrefIconTapCount` remember'd in this
-                // composable; on the 7th tap it calls
-                // [onLogExportFab] which flips the parent's
-                // showLogExportFab flag to true.
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable {
-                        val next = pockrefIconTapCount.intValue + 1
-                        pockrefIconTapCount.intValue = next
-                        if (next >= 7) onLogExportFab()
-                    },
-                // V_NOW (2026-06-10 user spec "启动页
-                // pockref 字体"): use Nunito (a rounded
-                // geometric sans) via Google Fonts
-                // Downloadable Fonts API, sized and
-                // weighted per Material 3 type scale.
-                //
-                //   - displaySmall (36sp): the M3 tier
-                //     for prominent-but-secondary
-                //     heroes (e.g. empty-state titles,
-                //     splash logos). displayLarge
-                //     (57sp) is reserved for "big
-                //     marketing numbers" and would
-                //     dwarf the FAB below; the
-                //     previous 44sp was a one-off that
-                //     doesn't map to any M3 role.
-                //   - Bold (700): M3 default for
-                //     display* is Normal (400); Bold
-                //     gives the "logo" affordance just
-                //     enough weight to read as a brand
-                //     mark without the chunky
-                //     solid-fill feel of Black (900)
-                //     that the previous iteration
-                //     had.
-                //   - letterSpacing 0: M3 default
-                //     for display* is tight; the
-                //     previous 0.5sp tracking made
-                //     "PockRef" feel like two words.
-                style = MaterialTheme.typography.displaySmall.copy(
-                    fontFamily = NunitoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                ),
-                color = MaterialTheme.colorScheme.primary,
-            )
-            ExtendedFloatingActionButton(
-                onClick = onOpenBlankCanvas,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                // P1 (2026-06-11 chrome unify): match the
-                // chrome surface tier so the EFAB inside
-                // the empty-state card reads as the same
-                // visual family as the corner-anchored
-                // chrome (toolbar / minimap / FAB / lock).
-                shape = RoundedCornerShape(Dimens.ChromeCornerRadius),
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp),
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = "添加图片", modifier = Modifier.size(24.dp))
-            }
+    Box(modifier.fillMaxSize().glassBackdropSource().background(MaterialTheme.colorScheme.background)) {
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             RecentFileGrid(
+                header = {
+                    BoardLibraryHeader(
+                        brandFont = NunitoFontFamily,
+                        onBrandClick = {
+                            if (++pockrefIconTapCount.intValue == 7) onLogExportFab()
+                        },
+                        onOpen = onOpenScene,
+                        onNew = onOpenBlankCanvas,
+                        enabled = !state.recentMultiSelectMode,
+                    )
+                },
+                onNew = onOpenBlankCanvas,
                 entries = state.recentScenes,
                 sortMode = state.recentSortMode,
                 showPinnedOnly = state.showPinnedOnly,
@@ -5956,78 +5811,36 @@ private fun ToolbarIconButton(
     contentDescription: String,
     onClick: () -> Unit,
     enabled: Boolean = true,
-    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
     active: Boolean = false,
 ) {
     Box(
         modifier = Modifier
-            .size(40.dp)
-            .clip(RoundedCornerShape(Dimens.ChromeCornerRadius))
-            // V_NOW: removed the [active] state highlight
-            // (the [primaryContainer.copy(alpha = ChromeSurfaceAlpha)]
-            // background). The user found the highlight
-            // visually noisy — two adjacent buttons (chevron
-            // + add) would read as a single "container" when
-            // one was active, which they didn't want. The
-            // [active] parameter is kept for source-compat
-            // (callers still pass it for future re-enable)
-            // but the renderer no longer paints a tint for
-            // it.
-            .clickable(
-                enabled = enabled,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { onClick() },
+            .size(Dimens.MinTouchTarget)
+            .studioAction(enabled = enabled, active = active, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = imageVector,
             contentDescription = contentDescription,
-            tint = if (enabled) tint else tint.copy(alpha = 0.38f),
-            modifier = Modifier.size(20.dp),
+            tint = when {
+                !enabled -> tint.copy(alpha = 0.38f)
+                active -> MaterialTheme.colorScheme.primary
+                else -> tint
+            },
+            modifier = Modifier.size(Dimens.ToolbarIcon),
         )
     }
 }
 
-/**
- * High-frequency actions: Undo, Redo.
- * V_NOW (2026-06-09): 函数简化成透传 canUndo / canRedo 到
- * [ToolbarIconButton] 模板,统一 40dp + 20dp 视觉.
- * 之前是 36dp IconButton + minimumInteractiveComponentSize
- * (M3 默认撑到 48dp) — 跟 chevron/import 40dp Box 视觉不一致.
- */
 @Composable
 private fun HighFreqActions(
     canUndo: Boolean,
     canRedo: Boolean,
     onAction: (PockRefAction) -> Unit,
 ) {
-    IconButton(
-        onClick = { onAction(PockRefAction.Undo) },
-        enabled = canUndo,
-        modifier = Modifier
-            .size(36.dp)
-            .minimumInteractiveComponentSize(),
-    ) {
-        Icon(
-            Icons.AutoMirrored.Rounded.Undo,
-            contentDescription = "撤销",
-            modifier = Modifier.size(20.dp),
-        )
-    }
-    IconButton(
-        onClick = { onAction(PockRefAction.Redo) },
-        enabled = canRedo,
-        modifier = Modifier
-            .size(36.dp)
-            .minimumInteractiveComponentSize(),
-    ) {
-        Icon(
-            Icons.AutoMirrored.Rounded.Redo,
-            contentDescription = "重做",
-            modifier = Modifier.size(20.dp),
-        )
-    }
+    ToolbarIconButton(Icons.AutoMirrored.Rounded.Undo, "撤销", onClick = { onAction(PockRefAction.Undo) }, enabled = canUndo)
+    ToolbarIconButton(Icons.AutoMirrored.Rounded.Redo, "重做", onClick = { onAction(PockRefAction.Redo) }, enabled = canRedo)
 }
 
 
@@ -6780,7 +6593,7 @@ private fun PockRefCanvas(
     val controlDensity = LocalDensity.current
     var selectionHdRotationActive by remember { mutableStateOf(false) }
     val controlWidthPx = with(controlDensity) { 52.dp.toPx() }
-    val controlHeightPx = with(controlDensity) { 44.dp.toPx() }
+    val controlHeightPx = with(controlDensity) { Dimens.MinTouchTarget.toPx() }
     val controlInsetPx = with(controlDensity) { 8.dp.toPx() }
     val selectedImagesForHd = remember(
         state.images,
@@ -6872,6 +6685,7 @@ private fun PockRefCanvas(
         Canvas(
             modifier = Modifier
             .fillMaxSize()
+            .glassBackdropSource(enabled = state.isCanvasOpen && state.practiceState == null)
             .background(state.backgroundColor)
             .onGloballyPositioned { coordinates ->
                 onAction(PockRefAction.UpdateCanvasViewport(
@@ -9757,24 +9571,24 @@ private fun PockRefCanvas(
                 }
             state.draftMarkupStroke?.let { drawMarkupStroke(it,centerOffset,state.canvasScale,renderCanvasOffset) }
             if (state.markupModeActive) markupSelectionBounds(state)?.let { bounds ->
-                drawRect(Color(0xFF2196F3),
+                drawRect(SelectionBlue,
                     Offset(worldXToScreen(bounds.left,centerOffset,renderCanvasOffset,state.canvasScale), worldYToScreen(bounds.top,centerOffset,renderCanvasOffset,state.canvasScale)),
                     Size(bounds.width.coerceAtLeast(1f)*state.canvasScale,bounds.height.coerceAtLeast(1f)*state.canvasScale),
                     style = Stroke(width=2f))
                 if (state.markupTool == com.pockref.app.model.CanvasMarkupTool.SELECT) {
                     markupHandlePositions(state).forEach { (handle, point) ->
                         val screen = centerOffset + renderCanvasOffset + point*state.canvasScale
-                        if (handle == MarkupHandle.ROTATE) drawLine(Color(0xFF2196F3),
+                        if (handle == MarkupHandle.ROTATE) drawLine(SelectionBlue,
                             centerOffset + renderCanvasOffset + Offset(bounds.center.x,bounds.top)*state.canvasScale, screen, 2f)
                         drawCircle(Color.White, 7f, screen)
-                        drawCircle(Color(0xFF2196F3), 7f, screen, style=Stroke(width=2f))
+                        drawCircle(SelectionBlue, 7f, screen, style=Stroke(width=2f))
                     }
                 }
             }
             if (state.markupLassoPoints.size > 1) {
                 val points = state.markupLassoPoints + state.markupLassoPoints.first()
                 points.zipWithNext().forEach { (a,b) ->
-                    drawLine(Color(0xFF2196F3),
+                    drawLine(SelectionBlue,
                         centerOffset + renderCanvasOffset + a*state.canvasScale,
                         centerOffset + renderCanvasOffset + b*state.canvasScale, strokeWidth = 2f)
                 }
@@ -9799,7 +9613,7 @@ private fun PockRefCanvas(
                 size = Size(rect.width(), rect.height()),
             )
             drawRect(
-                color = Color(0xFF4FC3F7),
+                color = SelectionBlue,
                 topLeft = Offset(rect.left, rect.top),
                 size = Size(rect.width(), rect.height()),
                 style = Stroke(width = 2f),
@@ -10248,38 +10062,21 @@ private const val CORNER_HIT_RADIUS_DP = 32f
 private const val ROTATION_HANDLE_OFFSET_DP = 32f
 private const val ROTATION_HANDLE_HIT_RADIUS_DP = 24f
 
-private fun DrawScope.drawRotationHandleChrome(
-    geometry: RotationHandleGeometry,
-    canvasScale: Float,
-) {
-    val strokePx = max(3f, canvasScale * 3f)
-    val handleRadius = max(10f, canvasScale * 5f)
-    val handleInnerRadius = max(4f, canvasScale * 2f)
-    val handleColor = Color(0xFF6AD6FF)
-    drawLine(
-        color = Color(0x556AD6FF),
-        start = geometry.anchor,
-        end = geometry.handleCenter,
-        strokeWidth = max(8f, canvasScale * 8f),
-        cap = StrokeCap.Round,
-    )
-    drawLine(
-        color = handleColor,
-        start = geometry.anchor,
-        end = geometry.handleCenter,
-        strokeWidth = strokePx,
-        cap = StrokeCap.Round,
-    )
-    drawCircle(
-        color = Color.White,
-        radius = handleRadius,
-        center = geometry.handleCenter,
-    )
-    drawCircle(
-        color = handleColor,
-        radius = handleInnerRadius,
-        center = geometry.handleCenter,
-    )
+private fun DrawScope.drawSelectionBorder(origin: Offset, bounds: Size) {
+    drawRect(SelectionEdge, origin, bounds, style = Stroke(2.5.dp.toPx()))
+    drawRect(SelectionBlue, origin, bounds, style = Stroke(1.5.dp.toPx()))
+}
+
+private fun DrawScope.drawSelectionHandle(position: Offset, radius: Float = 6.dp.toPx()) {
+    drawCircle(SelectionEdge, radius + 0.75.dp.toPx(), position)
+    drawCircle(SelectionBlue, radius, position)
+    drawCircle(Color.White, (radius - 2.dp.toPx()).coerceAtLeast(0f), position)
+}
+
+private fun DrawScope.drawRotationHandleChrome(geometry: RotationHandleGeometry) {
+    drawLine(SelectionEdge, geometry.anchor, geometry.handleCenter, 2.5.dp.toPx(), StrokeCap.Round)
+    drawLine(SelectionBlue, geometry.anchor, geometry.handleCenter, 1.5.dp.toPx(), StrokeCap.Round)
+    drawSelectionHandle(geometry.handleCenter, 7.dp.toPx())
 }
 
 private fun DrawScope.drawImagePlaceholder(
@@ -10436,8 +10233,8 @@ private fun DrawScope.drawLockedIndicator(
     val width = image.displaySize.width * image.scale * canvasScale
     val height = image.displaySize.height * image.scale * canvasScale
     val topLeft = Offset(canvasCenter.x - width / 2f, canvasCenter.y - height / 2f)
-    val strokePx = max(3f, canvasScale * 3f)
-    val glowPx = max(8f, canvasScale * 8f)
+    val strokePx = 1.5.dp.toPx()
+    val glowPx = 3.dp.toPx()
     translate(topLeft.x, topLeft.y) {
         rotate(image.rotationDegrees, pivot = Offset(width / 2f, height / 2f)) {
             scale(
@@ -10654,60 +10451,16 @@ private fun DrawScope.drawSceneImage(
                     )
                 }
                 if (isBoxSelectPreview && !isSelected) {
-                    drawRect(
-                        color = Color(0x554FC3F7),
-                        size = Size(width, height),
-                    )
-                    drawRect(
-                        color = Color(0xFF4FC3F7),
-                        size = Size(width, height),
-                        style = Stroke(width = max(2f, canvasScale * 2f)),
-                    )
+                    drawRect(SelectionBlue.copy(alpha = 0.14f), size = Size(width, height))
+                    drawSelectionBorder(Offset.Zero, Size(width, height))
                 }
                 if (isSelected) {
-                    val strokePx = max(3f, canvasScale * 3f)
-                    val glow = max(8f, canvasScale * 8f)
-                    drawRect(
-                        color = Color(0x556AD6FF),
-                        size = Size(width, height),
-                        style = Stroke(width = glow),
-                    )
-                    drawRect(
-                        color = Color(0xFF6AD6FF),
-                        size = Size(width, height),
-                        style = Stroke(width = strokePx),
-                    )
-                    // V_NOW (4-corner scale handles,
-                    // SINGLE path): white circle +
-                    // primary-tint center dot at
-                    // each of the 4 image corners.
-                    // Only drawn in SINGLE mode
-                    // (`selectedCount < 2`); the
-                    // MULTI/BOX path renders a
-                    // single group-AABB box with
-                    // its own 4 corner handles.
+                    drawSelectionBorder(Offset.Zero, Size(width, height))
                     if (selectedCount < 2) {
-                        val handleRadius = max(10f, canvasScale * 5f)
-                        val handleInnerRadius = max(4f, canvasScale * 2f)
-                        val handleCenterColor = Color(0xFF6AD6FF)
-                        val cornerPositions = listOf(
-                            Offset(0f, 0f),
-                            Offset(width, 0f),
-                            Offset(0f, height),
-                            Offset(width, height),
-                        )
-                        cornerPositions.forEach { pos ->
-                            drawCircle(
-                                color = Color.White,
-                                radius = handleRadius,
-                                center = pos,
-                            )
-                            drawCircle(
-                                color = handleCenterColor,
-                                radius = handleInnerRadius,
-                                center = pos,
-                            )
-                        }
+                        drawSelectionHandle(Offset.Zero)
+                        drawSelectionHandle(Offset(width, 0f))
+                        drawSelectionHandle(Offset(0f, height))
+                        drawSelectionHandle(Offset(width, height))
                     }
                 }
                 // V_NOW (P2-C3): render the one-shot
@@ -10723,15 +10476,15 @@ private fun DrawScope.drawSceneImage(
                 // "pulse" when the selection was
                 // just replaced.
                 if (selectionFlash != null && selectionFlash.imageId == image.id && flashAlpha > 0f) {
-                    val flashStroke = max(4f, canvasScale * 4f)
-                    val flashGlow = max(12f, canvasScale * 12f)
+                    val flashStroke = 2.dp.toPx()
+                    val flashGlow = 4.dp.toPx()
                     drawRect(
-                        color = Color(0xFF6AD6FF).copy(alpha = flashAlpha * 0.45f),
+                        color = SelectionBlue.copy(alpha = flashAlpha * 0.45f),
                         size = Size(width, height),
                         style = Stroke(width = flashGlow),
                     )
                     drawRect(
-                        color = Color(0xFF6AD6FF).copy(alpha = flashAlpha),
+                        color = SelectionBlue.copy(alpha = flashAlpha),
                         size = Size(width, height),
                         style = Stroke(width = flashStroke),
                     )
@@ -10751,7 +10504,6 @@ private fun DrawScope.drawSceneImage(
                 viewportWidth = size.width,
                 viewportHeight = size.height,
             ),
-            canvasScale = canvasScale,
         )
     }
 }
@@ -11041,48 +10793,11 @@ private fun DrawScope.drawGroupSelectionChrome(
     val widthPx = (right - left).coerceAtLeast(0f)
     val heightPx = (bottom - top).coerceAtLeast(0f)
 
-    val strokePx = max(3f, canvasScale * 3f)
-    val glow = max(8f, canvasScale * 8f)
-    drawRect(
-        color = Color(0x556AD6FF),
-        topLeft = Offset(left, top),
-        size = Size(widthPx, heightPx),
-        style = Stroke(width = glow),
-    )
-    drawRect(
-        color = Color(0xFF6AD6FF),
-        topLeft = Offset(left, top),
-        size = Size(widthPx, heightPx),
-        style = Stroke(width = strokePx),
-    )
-
-    // 4 corner handles — same M3 pattern as
-    // the per-image chrome (white outer +
-    // primary-tint inner dot). Sizing is also
-    // the same so a user moving between SINGLE
-    // and MULTI modes gets identical-looking
-    // handles.
-    val handleRadius = max(10f, canvasScale * 5f)
-    val handleInnerRadius = max(4f, canvasScale * 2f)
-    val handleCenterColor = Color(0xFF6AD6FF)
-    val cornerPositions = listOf(
-        Offset(left, top),
-        Offset(right, top),
-        Offset(left, bottom),
-        Offset(right, bottom),
-    )
-    cornerPositions.forEach { pos ->
-        drawCircle(
-            color = Color.White,
-            radius = handleRadius,
-            center = pos,
-        )
-        drawCircle(
-            color = handleCenterColor,
-            radius = handleInnerRadius,
-            center = pos,
-        )
-    }
+    drawSelectionBorder(Offset(left, top), Size(widthPx, heightPx))
+    drawSelectionHandle(Offset(left, top))
+    drawSelectionHandle(Offset(right, top))
+    drawSelectionHandle(Offset(left, bottom))
+    drawSelectionHandle(Offset(right, bottom))
     drawRotationHandleChrome(
         geometry = projectGroupRotationHandleToScreen(
             groupAabb = aabb,
@@ -11092,7 +10807,6 @@ private fun DrawScope.drawGroupSelectionChrome(
             viewportWidth = size.width,
             viewportHeight = size.height,
         ),
-        canvasScale = canvasScale,
     )
 }
 
@@ -12105,7 +11819,7 @@ private fun ExportDialogHost(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(
-                        imageVector = androidx.compose.material.icons.Icons.Rounded.Image,
+                        imageVector = androidx.compose.material.icons.Icons.Outlined.Image,
                         contentDescription = null,
                     )
                     Spacer(Modifier.width(8.dp))
@@ -12125,7 +11839,7 @@ private fun ExportDialogHost(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(
-                        imageVector = androidx.compose.material.icons.Icons.Rounded.Layers,
+                        imageVector = androidx.compose.material.icons.Icons.Outlined.Layers,
                         contentDescription = null,
                     )
                     Spacer(Modifier.width(8.dp))
@@ -12219,7 +11933,7 @@ private fun ExportCanvasDialogHost(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            imageVector = androidx.compose.material.icons.Icons.Rounded.Layers,
+                            imageVector = androidx.compose.material.icons.Icons.Outlined.Layers,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -12399,6 +12113,7 @@ private fun BoxScope.BottomRightActionPanel(
     onExportCanvas: () -> Unit,
     bottomInset: Dp = Dimens.CornerInset,
     settingsOpen: Boolean = false,
+    layersOpen: Boolean = false,
     showLayerButton: Boolean = false,
     onOpenLayers: () -> Unit = {},
 ) {
@@ -12407,14 +12122,7 @@ private fun BoxScope.BottomRightActionPanel(
             .align(Alignment.BottomEnd)
             .padding(end = Dimens.CornerInset, bottom = bottomInset),
         shape = RoundedCornerShape(Dimens.ChromeCornerRadius),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = Dimens.ChromeSurfaceAlpha),
-        // V_NOW (2026-06-09 chrome unify): tonalElevation 从
-        // ToolbarElevation (3.dp) 改成 0.dp,跟顶栏统一 — 三个
-        // chrome 容器(顶栏 / FAB / 全局锁定)统一纯 surface @0.92,
-        // 没有 M3 surfaceTint overlay (light theme 下叠 8% primary
-        // tint 让容器偏浅青). FAB 嵌在这个 Surface 内,统一 0.dp
-        // 后 FAB 自身的 surface@0.92 直接渲染色 = canvas 透出色,
-        // 跟 Lock 按钮 (Box 直接在主 Box 上画) 同色.
+        color = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
         // V_NOW (2026-06-08): 1dp outlineVariant@40% border
         // matching the bottom-sheet chrome so the bottom-right
@@ -12438,7 +12146,7 @@ private fun BoxScope.BottomRightActionPanel(
         ) {
             Column {
                 BottomPanelListItem(
-                    icon = Icons.Rounded.Brush,
+                    icon = Icons.Outlined.Brush,
                     contentDescription = "标记",
                     onClick = {
                         onAction(PockRefAction.SetMarkupModeActive(true))
@@ -12446,15 +12154,17 @@ private fun BoxScope.BottomRightActionPanel(
                 )
                 if (showLayerButton) {
                     BottomPanelListItem(
-                        icon = Icons.Rounded.Layers,
+                        icon = Icons.Outlined.Layers,
                         contentDescription = "打开图层窗口",
+                        tint = if (layersOpen) MaterialTheme.colorScheme.primary else null,
                         onClick = onOpenLayers,
                     )
                 }
                 // The same settings button opens and closes the non-modal popup.
                 BottomPanelListItem(
-                    icon = Icons.Rounded.Settings,
+                    icon = Icons.Outlined.Settings,
                     contentDescription = "Settings",
+                    tint = if (settingsOpen) MaterialTheme.colorScheme.primary else null,
                     onClick = {
                         onAction(PockRefAction.SetSettingsSheetOpen(!settingsOpen))
                     },
@@ -12463,106 +12173,25 @@ private fun BoxScope.BottomRightActionPanel(
                 //    canvas as a single PNG with
                 //    transparent background.
                 BottomPanelListItem(
-                    icon = Icons.Rounded.Image,
+                    icon = Icons.Outlined.Image,
                     contentDescription = "Export canvas",
                     onClick = {
                         onExportCanvas()
                     },
                 )
                 BottomPanelListItem(
-                    icon = Icons.Rounded.Save,
+                    icon = Icons.Outlined.Save,
                     contentDescription = "Save scene",
                     onClick = {
                         onSaveScene()
                     },
                 )
             }
-            // Auto-layout is the panel's permanent bottom cell. Long presses
-            // have no expansion/collapse behavior.
-            // V_NOW (user feedback "右下角的一键排版按钮为什
-            // 么并不是和顶栏一个颜色"): the previous design
-            // used [primaryContainer] (the M3 "filled FAB"
-            // colour role, a light teal in light theme) so
-            // the FAB visually "popped" against the toolbar's
-            // neutral surface. The user's spec instead wants
-            // a UNIFORM chrome colour across the app's
-            // floating surfaces — top toolbar and FAB both
-            // wear the same [surface] tint so the eye reads
-            // them as a coordinated "chrome layer" rather
-            // than the FAB being a single colored accent
-            // against a neutral surround. The FAB still
-            // pops via the 6dp [FabElevation] (vs the
-            // toolbar's 3dp [ToolbarElevation]) — the M3
-            // elevation system is what communicates
-            // "primary action" depth, not the colour role.
-            //
-            // Icon colour: [onSurface] (the same dark icon
-            // colour the top toolbar's icon buttons use) so
-            // the icon-tint matches across both floating
-            // surfaces.
-            //
-            // Hover / press state layer — [primary]-tinted
-            // (the brand's chrome accent) at 8% / 12% alpha,
-            // composited on top of the surface fill. The
-            // brand colour is the M3 "primary" tint, not the
-            // chrome surface colour, so the visual feedback
-            // for "you're touching this" is a recognisable
-            // brand pulse rather than a grey wash — the
-            // uniform surface fill is for the IDLE state,
-            // and the transient state layer is the
-            // affordance layer.
-            val fabInteractionSource = remember { MutableInteractionSource() }
-            val isFabHovered by fabInteractionSource.collectIsHoveredAsState()
-            val isFabPressed by fabInteractionSource.collectIsPressedAsState()
-            val fabStateLayer = when {
-                isFabPressed -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                isFabHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-                else -> Color.Transparent
-            }
-            Box(
-                modifier = Modifier
-                    .size(Dimens.BottomPanelChromeSize)
-                    // V_NOW (2026-06-11 user feedback "右下角
-                    // 一键排版展开后为什么一键排版按钮还会有
-                    // 一个浅灰色的边框"): the FAB's own 1dp
-                    // outlineVariant@40% border is removed.
-                    // The outer [Surface] (rendered by
-                    // [BottomRightActionPanel] above) already
-                    // draws the single 1dp outlineVariant@40%
-                    // ring around the WHOLE 5-cell column, so
-                    // the FAB painting a second inner border
-                    // makes it look "boxed out" of the panel
-                    // (an extra horizontal line at the FAB's
-                    // top edge) instead of being the bottom
-                    // cell of the same column. This matches
-                    // the per-item-border removal on the 4
-                    // [BottomPanelListItem]s above (see
-                    // V_NOW 2026-06-08 comment at
-                    // [BottomPanelListItem]) — "only the
-                    // OUTER ring" on the whole panel, no
-                    // internal grid lines.
-                    .background(Color.Transparent, RoundedCornerShape(Dimens.ChromeCornerRadius))
-                    .background(
-                        color = fabStateLayer,
-                        shape = RoundedCornerShape(Dimens.ChromeCornerRadius),
-                    )
-                    .hoverable(interactionSource = fabInteractionSource)
-                    .clickable(
-                        interactionSource = fabInteractionSource,
-                        indication = LocalIndication.current,
-                        onClick = {
-                            onAction(PockRefAction.ExecuteAutoLayout)
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Rounded.AutoFixHigh,
-                    contentDescription = "一键排版",
-                    modifier = Modifier.size(24.dp),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
+            BottomPanelListItem(
+                icon = Icons.Outlined.AutoFixHigh,
+                contentDescription = "一键排版",
+                onClick = { onAction(PockRefAction.ExecuteAutoLayout) },
+            )
         }
     }
 }
@@ -12587,24 +12216,14 @@ private fun BottomPanelListItem(
     Box(
         modifier = Modifier
             .size(Dimens.BottomPanelChromeSize)
-            // V_NOW (2026-06-08): the per-item border added
-            // in the previous round is removed. The user
-            // explicitly wanted "only the OUTER ring" on
-            // the expanded FAB panel — i.e. the parent
-            // [Surface]'s single 1dp outlineVariant@40%
-            // border around the whole panel, with the 4
-            // inner ListItem cells reading as flat Icon
-            // tappable regions (no internal grid lines).
-            // The outer Surface border is rendered by
-            // [BottomRightActionPanel] on its own Surface.
-            .clickable(onClick = onClick),
+            .studioAction(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            modifier = Modifier.size(24.dp),
-            tint = tint ?: MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(Dimens.ToolbarIcon),
+            tint = tint ?: MaterialTheme.colorScheme.onSurface,
         )
     }
 }
@@ -12725,7 +12344,7 @@ private fun BoxScope.MarkupVisibilityButton(
         Icon(
             imageVector = if (visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
             contentDescription = if (visible) "隐藏标记" else "显示标记",
-            modifier = Modifier.size(24.dp),
+            modifier = Modifier.size(Dimens.ToolbarIcon),
             tint = MaterialTheme.colorScheme.onSurface,
         )
     }
@@ -12834,9 +12453,9 @@ private fun BoxScope.GlobalLockButton(
     ) {
         Icon(
             imageVector = if (state.globalImageLock || state.lockCanvasFrozen) {
-                androidx.compose.material.icons.Icons.Rounded.Lock
+                androidx.compose.material.icons.Icons.Outlined.Lock
             } else {
-                androidx.compose.material.icons.Icons.Rounded.LockOpen
+                androidx.compose.material.icons.Icons.Outlined.LockOpen
             },
             contentDescription = when {
                 state.lockCanvasFrozen ->
@@ -12846,7 +12465,7 @@ private fun BoxScope.GlobalLockButton(
                 else ->
                     "全局图片未锁定,点击锁定全部图片,长按进入冻结模式"
             },
-            modifier = Modifier.size(24.dp),
+            modifier = Modifier.size(Dimens.ToolbarIcon),
             // Icon tint follows the same three-state
             // branch as the background so WCAG contrast
             // pairs stay intact:
@@ -12855,9 +12474,9 @@ private fun BoxScope.GlobalLockButton(
             //   - HARD → onErrorContainer
             tint = when {
                 state.lockCanvasFrozen ->
-                    MaterialTheme.colorScheme.onErrorContainer
+                    MaterialTheme.colorScheme.error
                 state.globalImageLock ->
-                    MaterialTheme.colorScheme.onPrimaryContainer
+                    MaterialTheme.colorScheme.primary
                 else ->
                     MaterialTheme.colorScheme.onSurface
             },

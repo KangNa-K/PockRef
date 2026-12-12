@@ -3,7 +3,7 @@ package com.pockref.app.ui.settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -62,7 +62,7 @@ internal fun SettingsSheetHeader(modifier: Modifier = Modifier) {
         modifier = modifier.fillMaxWidth().height(56.dp)
             .padding(start = 16.dp, end = 4.dp).testTag("settings_header"),
     ) {
-        Icon(Icons.Rounded.Settings, contentDescription = null,
+        Icon(Icons.Outlined.Settings, contentDescription = null,
             tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
         Text("设置", style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(start = 10.dp).weight(1f))

@@ -1,12 +1,14 @@
 package com.pockref.app.ui.settings
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
+import android.os.Build
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.pockref.app.data.ThemeMode
@@ -14,126 +16,72 @@ import com.pockref.app.model.CanvasStyle
 import com.pockref.app.model.PockRefUiState
 import com.pockref.app.ui.CompactSegmentedControl
 import com.pockref.app.ui.PockRefAction
+import com.pockref.app.ui.theme.Dimens
 
-/**
- * "外观" tab — visual look-and-feel:
- * -主题 (system / light / dark segmented row)
- * -毛玻璃效果 (persistent toolbar and popup backdrop-blur switch)
- * -画布样式 (solid background / world-aligned grid)
- * -背景颜色 (7 preset swatches + inline HSV wheel on the
- * "Custom" chip)
- *
- * The HSV wheel is the only section that may scroll off the
- * bottom of a portrait phone — [LazyColumn] keeps the rest of
- * the tab cheap and the wheel's draggable canvas uses its own
- * internal height (200dp) so it doesn't fight the LazyColumn for
- * vertical space.
- */
 @Composable
-internal fun SettingsAppearanceTab(
- state: PockRefUiState,
- onAction: (PockRefAction) -> Unit,
+internal fun SettingsAppearanceTab(state: PockRefUiState, onAction: (PockRefAction) -> Unit) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(Dimens.SettingsContentInset),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            SettingsGroup("界面") {
+                val themes = listOf(ThemeMode.SYSTEM, ThemeMode.LIGHT, ThemeMode.DARK)
+                AppearanceOptions("主题", listOf("系统", "浅色", "深色"), themes.indexOf(state.themeMode),
+                    "theme-mode-toggle") { onAction(PockRefAction.SetThemeMode(themes[it])) }
+                SettingsToggleRow(
+                    title = "毛玻璃效果",
+                    subtitle = if (Build.VERSION.SDK_INT >= 31) {
+                        "模糊工具栏和面板后方的画布"
+                    } else {
+                        "当前系统使用不透明背景"
+                    },
+                    checked = state.frostedGlassEnabled,
+                    onCheckedChange = { onAction(PockRefAction.SetFrostedGlassEnabled(it)) },
+                )
+            }
+        }
+        item {
+            SettingsGroup("画布") {
+                val styles = listOf(CanvasStyle.SOLID, CanvasStyle.GRID)
+                AppearanceOptions("样式", listOf("纯色", "网格"), styles.indexOf(state.canvasStyle),
+                    "canvas-style-toggle") { onAction(PockRefAction.SetCanvasStyle(styles[it])) }
+                BackgroundColorPanel(state.backgroundColor) { onAction(PockRefAction.SetBackgroundPreset(it)) }
+                if (state.showBackgroundPicker) {
+                    CustomColorWheel(
+                        currentColor = state.backgroundColor,
+                        onConfirm = { onAction(PockRefAction.SetBackgroundColor(it)) },
+                        onCancel = { onAction(PockRefAction.ShowBackgroundPicker(false)) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppearanceOptions(
+    title: String,
+    labels: List<String>,
+    selected: Int,
+    tag: String,
+    onSelect: (Int) -> Unit,
 ) {
- LazyColumn(
- modifier = Modifier.fillMaxSize(),
- contentPadding = PaddingValues(
- horizontal =24.dp,
- vertical =16.dp,
- ),
- verticalArrangement = Arrangement.spacedBy(16.dp),
- ) {
- //主题
- item {
- Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
- SettingsSectionHeading("主题", divided = false)
- val themeOptions = listOf(
- ThemeMode.SYSTEM to "系统",
- ThemeMode.LIGHT to "浅色",
- ThemeMode.DARK to "深色",
- )
- CompactSegmentedControl(
- options = themeOptions.map { it.second },
- selectedIndex = themeOptions.indexOfFirst { it.first == state.themeMode },
- onOptionClick = { index ->
- onAction(PockRefAction.SetThemeMode(themeOptions[index].first))
- },
- modifier = Modifier.testTag("theme-mode-toggle"),
- )
- }
- }
- item {
- SettingsToggleRow(
- title = "毛玻璃效果",
- subtitle = if (android.os.Build.VERSION.SDK_INT >= 31) {
- "模糊弹窗和工具栏后方的内容，关闭后使用不透明背景"
- } else {
- "当前系统不支持背景模糊，将使用不透明背景"
- },
- checked = state.frostedGlassEnabled,
- onCheckedChange = { onAction(PockRefAction.SetFrostedGlassEnabled(it)) },
- )
- }
- item {
- Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
- SettingsSectionHeading("画布样式")
- val canvasStyles = listOf(CanvasStyle.SOLID, CanvasStyle.GRID)
- CompactSegmentedControl(
- options = listOf("纯色", "网格"),
- selectedIndex = canvasStyles.indexOf(state.canvasStyle),
- onOptionClick = { index ->
- onAction(PockRefAction.SetCanvasStyle(canvasStyles[index]))
- },
- modifier = Modifier.testTag("canvas-style-toggle"),
- )
- }
- }
- //背景颜色
- item {
- Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
- SettingsSectionHeading("背景颜色")
- BackgroundColorPanel(
- currentColor = state.backgroundColor,
- onPreset = { preset ->
- onAction(PockRefAction.SetBackgroundPreset(preset))
- },
- )
- if (state.showBackgroundPicker) {
- CustomColorWheel(
- currentColor = state.backgroundColor,
- // "确定" (preview/commit pattern) — apply the composed
- // preview colour. The [setBackgroundColor] reducer both
- // writes [state.backgroundColor] AND sets
- // [showBackgroundPicker = false] in the same update, so
- // the picker closes on commit (and the next time the user
- // taps Custom, the picker reopens with the just-saved
- // colour as the new starting point).
- onConfirm = { color ->
- onAction(PockRefAction.SetBackgroundColor(color))
- },
- // "取消" (preview/commit pattern) — discard the preview
- // (it's local state inside [CustomColorWheel] and goes
- // away with the composable) and close the picker without
- // touching [state.backgroundColor]. Uses the pre-existing
- // [ShowBackgroundPicker] action — no new reducer needed.
- onCancel = {
- onAction(PockRefAction.ShowBackgroundPicker(false))
- },
- )
- }
- }
- }
-    // V_NOW (2026-06-16 user feedback "去掉设置里的启动
-    // 页显示导出日志的开关"): the start-page log-export FAB
-    // is now an easter-egg feature — hidden by default, made
-    // visible by tapping the PockRef title 7 times. The
-    // toggle that previously lived here is removed entirely:
-    // the FAB visibility is now session-local (a Compose
-    // remember in [EmptyCanvasState]) and doesn't belong in
-    // persistent settings anymore. Removed the
-    // [SettingsToggleRow] block + the
-    // [PockRefAction.SetShowStartPageLogExportFab] action +
-    // the [PockRefUiState.showStartPageLogExportFab] field
-    // + the [AppPreferences.showStartPageLogExportFab]
-    // backing store in one go.
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val optionWidth = 62.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        if (maxWidth < optionWidth * (labels.size + 1)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                CompactSegmentedControl(labels, selected, onSelect, Modifier.testTag(tag),
+                    equalWidth = true, embedded = true)
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                CompactSegmentedControl(labels, selected, onSelect, Modifier.width(optionWidth * labels.size)
+                    .testTag(tag), equalWidth = true, embedded = true)
+            }
+        }
     }
 }

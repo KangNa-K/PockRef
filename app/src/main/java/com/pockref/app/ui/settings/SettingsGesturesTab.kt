@@ -4,9 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import com.pockref.app.ui.theme.Dimens
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -64,36 +62,27 @@ internal fun SettingsGesturesTab(
  state: PockRefUiState,
  onAction: (PockRefAction) -> Unit,
 ) {
- LazyColumn(
- modifier = Modifier.fillMaxSize(),
- contentPadding = PaddingValues(
- horizontal =24.dp,
- vertical =16.dp,
- ),
- verticalArrangement = Arrangement.spacedBy(16.dp),
- ) {
- gestureGroupSpecs.forEach { group ->
- item(key = "group_${group.title}") {
- SettingsSectionHeading(group.title, divided = group != gestureGroupSpecs.first())
- }
- items(
- items = group.ids,
- key = { id -> "gesture_$id" },
- ) { id ->
- val isOn = state.gestureToggles[id] ?: true
- val title = GestureId.label(id)
- val subtitle = gestureSubtitle(id, isOn)
- SettingsToggleRow(
- title = title,
- subtitle = subtitle,
- checked = isOn,
- onCheckedChange = { checked ->
- onAction(PockRefAction.SetGestureEnabled(id, checked))
- },
- )
- }
- }
- }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(Dimens.SettingsContentInset),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        gestureGroupSpecs.forEach { group ->
+            item(key = group.title) {
+                SettingsGroup(group.title) {
+                    group.ids.forEach { id ->
+                        val isOn = state.gestureToggles[id] ?: true
+                        SettingsToggleRow(
+                            title = GestureId.label(id),
+                            subtitle = gestureSubtitle(id, isOn),
+                            checked = isOn,
+                            onCheckedChange = { onAction(PockRefAction.SetGestureEnabled(id, it)) },
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**
