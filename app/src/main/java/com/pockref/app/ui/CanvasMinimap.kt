@@ -12,9 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +58,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.key.Key
@@ -211,6 +211,7 @@ private data class MinimapColors(
      if (isCollapsed) {
          CollapsedMinimapIcon(
              edge = state.minimapDockEdge,
+             spenHoverZoomEnabled = state.spenHoverZoomEnabled,
              onExpand = onExpand,
          )
          return
@@ -1286,6 +1287,7 @@ private val minimapTouchConfig = MinimapTouchConfig()
  */
 @Composable
 internal fun CollapsedMinimapIcon(
+    spenHoverZoomEnabled: Boolean,
     edge: com.pockref.app.model.MinimapDockEdge,
     onExpand: () -> Unit,
     // V_NOW: long-press on the collapsed icon
@@ -1391,12 +1393,25 @@ internal fun CollapsedMinimapIcon(
         com.pockref.app.model.MinimapDockEdge.NONE -> Alignment.TopCenter
     }
 
-    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    var isHovered by remember(spenHoverZoomEnabled) { androidx.compose.runtime.mutableStateOf(false) }
     Box(
         modifier = Modifier
             .size(Dimens.MinTouchTarget)
             .semantics { contentDescription = "展开小地图" }
-            .hoverable(interactionSource = interactionSource)
+            .pointerInput(spenHoverZoomEnabled) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        when (event.type) {
+                            PointerEventType.Enter, PointerEventType.Move -> isHovered = event.changes.any {
+                                !it.pressed && (it.type == PointerType.Mouse ||
+                                    (it.type == PointerType.Stylus && spenHoverZoomEnabled))
+                            }
+                            PointerEventType.Exit, PointerEventType.Press -> isHovered = false
+                        }
+                    }
+                }
+            }
             .clickable { onExpand() }
             // V_NOW: long-press → slider mode. Same
             // `withTimeoutOrNull` racing pattern as the
@@ -1477,17 +1492,6 @@ internal fun CollapsedMinimapIcon(
             },
         contentAlignment = barAlignment,
     ) {
-        // V_NOW: hover-to-expand was previously handled in
-        // PureRefApp.kt's MinimapChrome around the
-        // CollapsedMinimapIcon call site. Moved in here so
-        // the clickable and the hoverable share the SAME
-        // (expanded) touch target — the previous design
-        // had them on the outer Box (48dp × 6dp) which
-        // was too small for hover detection on most
-        // styluses. The 64dp × 32dp / 32dp × 64dp target
-        // is in the standard Android "extended touch slop"
-        // range and registers hover reliably.
-        val isHovered by interactionSource.collectIsHoveredAsState()
         androidx.compose.runtime.LaunchedEffect(isHovered) {
             if (isHovered) onExpand()
         }

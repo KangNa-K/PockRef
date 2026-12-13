@@ -665,6 +665,8 @@ sealed interface PockRefAction {
 
     data object ClearHover : PockRefAction
 
+    data class SetSpenHoverZoomEnabled(val enabled: Boolean) : PockRefAction
+
     data class SetHoverPreview(val imageId: String?) : PockRefAction
 
     data class SetColorSample(val sample: ColorSample?) : PockRefAction

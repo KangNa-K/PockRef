@@ -52,8 +52,10 @@ internal object KeyWeaveWindow {
     fun input(action: Int) {
         if (session == 0) return
         when (action) {
-            MotionEvent.ACTION_HOVER_ENTER -> publish("enter")
-            MotionEvent.ACTION_HOVER_EXIT -> publish("exit")
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                if (event != "enter") publish("enter")
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> if (event != "exit") publish("exit")
             MotionEvent.ACTION_DOWN -> publish("touch")
             MotionEvent.ACTION_OUTSIDE -> publish("outside")
         }

@@ -16,11 +16,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.pockref.app.data.AppPreferences
 import com.pockref.app.model.SceneGroup
 import com.pockref.app.model.SceneImage
 import com.pockref.app.model.Size2D
 import com.pockref.app.spen.SpenMode
 import com.pockref.app.ui.GestureId
+import com.pockref.app.ui.PockRefAction
 import com.pockref.app.ui.PockRefViewModel
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -63,6 +65,68 @@ class FloatingWindowLockGestureTest {
     private fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
         instrumentation.uiAutomation.executeShellCommand(command),
     ).bufferedReader().use { it.readText() }
+
+    @Test
+    fun stylusHoverEntersAndLeavesFloatingWindow() = withLockedOverlay { fixture ->
+        val inside = fixture.center + fixture.image.center
+        instrumentation.uiAutomation.waitForIdle(100, 3000)
+        hover(inside)
+        waitUntil("stylus entered") { KeyWeaveWindow.event == "enter" }
+        hover(inside + Offset(3f, 2f))
+        assertEquals("enter", KeyWeaveWindow.event)
+        hover(fixture.origin + Offset(fixture.width + fixture.dp(16), fixture.dp(100)))
+        waitUntil("stylus left") { KeyWeaveWindow.event == "exit" }
+    }
+
+    private fun hover(point: Offset) {
+        val now = SystemClock.uptimeMillis()
+        val pointer = MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_STYLUS
+        }
+        val coordinates = MotionEvent.PointerCoords().apply {
+            x = point.x
+            y = point.y
+        }
+        val event = MotionEvent.obtain(
+            now, now, MotionEvent.ACTION_HOVER_MOVE, 1, arrayOf(pointer), arrayOf(coordinates),
+            0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_STYLUS, 0,
+        )
+        try {
+            assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true))
+            instrumentation.waitForIdleSync()
+        } finally {
+            event.recycle()
+        }
+    }
+
+    @Test
+    fun hoverZoomPreferenceIsIndependentOfShortcutRouting() = withLockedOverlay { fixture ->
+        val vm = fixture.viewModel
+        val original = vm.appPrefs.spenHoverZoomEnabled
+        try {
+            instrumentation.runOnMainSync {
+                vm.onAction(PockRefAction.SetHoverPreview(fixture.image.id))
+                vm.onAction(PockRefAction.SetSpenHoverZoomEnabled(false))
+                assertEquals(null, vm.uiState.value.hoverPreviewImageId)
+                assertEquals(false, AppPreferences(instrumentation.targetContext).spenHoverZoomEnabled)
+                KeyWeaveWindow.input(MotionEvent.ACTION_HOVER_MOVE)
+                assertEquals("enter", KeyWeaveWindow.event)
+            }
+            instrumentation.uiAutomation.waitForIdle(100, 3000)
+            repeat(6) {
+                hover(fixture.center + fixture.image.center + Offset(it.toFloat(), 0f))
+                SystemClock.sleep(80)
+            }
+            assertEquals(null, vm.uiState.value.hoverPreviewImageId)
+            assertEquals("enter", KeyWeaveWindow.event)
+            hover(fixture.origin + Offset(fixture.width + fixture.dp(16), fixture.dp(100)))
+        } finally {
+            instrumentation.runOnMainSync {
+                vm.onAction(PockRefAction.SetSpenHoverZoomEnabled(original))
+            }
+        }
+    }
 
     @Test
     fun bridgeTracksSessionsAndPreservesManualHighlightAcrossInput() {
@@ -201,10 +265,11 @@ class FloatingWindowLockGestureTest {
                         gestureToggles = state.gestureToggles + (GestureId.SINGLE_FINGER_PAN to true),
                     )
                 }
-                instrumentation.waitForIdleSync()
+                instrumentation.uiAutomation.waitForIdle(250, 4000)
                 scenario.onActivity { activity ->
                     FloatingWindowService.launch(activity, viewModel, SpenMode.PRESS_AND_HOLD) {}
                 }
+                waitUntil("overlay attached") { KeyWeaveWindow.session != 0 }
                 assertTrue(instrumentation.uiAutomation.performGlobalAction(
                     android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME,
                 ))

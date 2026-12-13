@@ -100,7 +100,17 @@ internal fun SettingsGeneralTab(
                 }
             }
         }
-        item { SettingsGroup("设备输入") { SettingsSpenSection(state, onAction) } }
+        item {
+            SettingsGroup("设备输入") {
+                SettingsToggleRow(
+                    title = "S Pen 悬停自动放大",
+                    subtitle = "悬停时放大参考图或展开小地图图标",
+                    checked = state.spenHoverZoomEnabled,
+                    onCheckedChange = { onAction(PockRefAction.SetSpenHoverZoomEnabled(it)) },
+                )
+                SettingsSpenSection(state, onAction)
+            }
+        }
         if (showUpdates) item { SettingsGroup("关于") { SettingsUpdateSection() } }
     }
 }

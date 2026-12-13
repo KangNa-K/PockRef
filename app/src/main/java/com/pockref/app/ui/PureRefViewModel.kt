@@ -297,6 +297,7 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
             // re-read the uiState snapshot to recover the
             // user's last choice.
             spenMode = appPrefs.spenMode,
+            spenHoverZoomEnabled = appPrefs.spenHoverZoomEnabled,
             recentScenes = loadRecentScenes(),
             edgeSnapEnabled = appPrefs.edgeSnapEnabled,
             rotationSnapEnabled = appPrefs.rotationSnapEnabled,
@@ -1608,6 +1609,10 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
             is PockRefAction.SetEdgeSnapEnabled -> setEdgeSnapEnabled(action.enabled)
             is PockRefAction.SetRotationSnapEnabled -> setRotationSnapEnabled(action.enabled)
             is PockRefAction.SetGestureEnabled -> setGestureEnabled(action.id, action.enabled)
+            is PockRefAction.SetSpenHoverZoomEnabled -> {
+                appPrefs.spenHoverZoomEnabled = action.enabled
+                _uiState.update { it.copy(spenHoverZoomEnabled = action.enabled, hoverPreviewImageId = null) }
+            }
             is PockRefAction.SetSpenMode -> setSpenMode(action.mode)
             is PockRefAction.SetAutoSaveIntervalMs -> setAutoSaveIntervalMs(action.intervalMs)
             is PockRefAction.SetAutoSaveEnabled -> setAutoSaveEnabled(action.enabled)

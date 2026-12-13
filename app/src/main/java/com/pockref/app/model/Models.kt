@@ -877,6 +877,7 @@ data class PockRefUiState(
      */
     val spenMode: com.pockref.app.spen.SpenMode =
         com.pockref.app.spen.SpenMode.DOUBLE_TAP,
+    val spenHoverZoomEnabled: Boolean = true,
     val images: List<SceneImage> = emptyList(),
     val groups: List<SceneGroup> = emptyList(),
     /** Groups selected as atomic canvas objects outside group-edit mode. */

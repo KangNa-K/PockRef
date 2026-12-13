@@ -161,6 +161,10 @@ class AppPreferences(context: Context) {
             prefs.edit { putString(KEY_SPEN_MODE, value.name) }
         }
 
+    var spenHoverZoomEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SPEN_HOVER_ZOOM, true)
+        set(value) { prefs.edit { putBoolean(KEY_SPEN_HOVER_ZOOM, value) } }
+
     /**
      * V_NOW: auto-save interval, in milliseconds. The
      * [com.pockref.app.data.AutoSaveManager] reads this on every
@@ -547,6 +551,7 @@ class AppPreferences(context: Context) {
         // (now-removed) getter. Safe to drop the constant and
         // the on-disk key entirely in a future migration.
         private const val KEY_SPEN_BUTTON_ENABLED = "spen_button_enabled"
+        private const val KEY_SPEN_HOVER_ZOOM = "spen_hover_zoom"
         private const val KEY_SPEN_MODE = "spen_mode"
         private const val KEY_AUTO_SAVE_INTERVAL_MS = "auto_save_interval_ms"
         private const val KEY_AUTO_SAVE_ENABLED = "auto_save_enabled"

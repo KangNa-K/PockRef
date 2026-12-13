@@ -4937,6 +4937,7 @@ private fun BoxScope.MinimapChrome(
             ) {
                 CollapsedMinimapIcon(
                     edge = state.minimapDockEdge,
+                    spenHoverZoomEnabled = state.spenHoverZoomEnabled,
                     onExpand = {
                         if (!zoomSliderActive.value) {
                             onAction(PockRefAction.SetMinimapCollapsed(false))
@@ -5177,6 +5178,7 @@ private fun BoxScope.MinimapChrome(
         ) {
                 CollapsedMinimapIcon(
                     edge = state.minimapDockEdge,
+                    spenHoverZoomEnabled = state.spenHoverZoomEnabled,
                     onExpand = {
                         // V_NOW: guard — if the zoom slider is
                         // currently active (long-press triggered),
@@ -9196,7 +9198,7 @@ private fun PockRefCanvas(
                     }
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(state.spenHoverZoomEnabled) {
                 var lastHoverPos = Offset.Zero
                 var lastHoverTime = 0L
                 var hoverCandidateId: String? = null
@@ -9257,7 +9259,7 @@ private fun PockRefCanvas(
                                 lastHoverPos = pos
                                 lastHoverTime = now
 
-                                if (hitId == null) {
+                                if (hitId == null || (hoverChange.type == PointerType.Stylus && !s.spenHoverZoomEnabled)) {
                                     hoverCandidateId = null
                                     hoverCandidateStartTime = 0L
                                     if (previewActiveId != null) {
