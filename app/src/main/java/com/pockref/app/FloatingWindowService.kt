@@ -49,6 +49,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.Color
+import com.pockref.app.ui.dispatchKeyWeave
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -162,8 +165,19 @@ private class FloatingWindowLifecycleOwner : LifecycleOwner {
 @SuppressLint("ViewConstructor")
 private class SpenInputFrameLayout(
     context: Context,
+    private val dispatchShortcut: (String) -> String?,
     private val onMotionEvent: (MotionEvent) -> Unit,
 ) : FrameLayout(context) {
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        KeyWeaveWindow.open(context, dispatchShortcut)
+    }
+
+    override fun onDetachedFromWindow() {
+        KeyWeaveWindow.close()
+        super.onDetachedFromWindow()
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         onMotionEvent(event)
         return super.dispatchTouchEvent(event)
@@ -332,7 +346,11 @@ class FloatingWindowService : Service() {
                 onEvent = host.onSpenEvent,
             ),
         )
-        val view = SpenInputFrameLayout(overlayContext) { event ->
+        val view = SpenInputFrameLayout(overlayContext, { id ->
+            if (FloatingWindowSession.current()?.viewModel !== host.viewModel) "window_closed"
+            else host.viewModel.uiState.value.dispatchKeyWeave(id, host.viewModel::onAction)
+        }) { event ->
+            KeyWeaveWindow.input(event.actionMasked)
             inputBridge.onButtonState(event.buttonState)
         }.apply {
             // The Activity supplies file pickers and back dispatch; this owner
@@ -418,6 +436,7 @@ class FloatingWindowService : Service() {
             // app receive taps outside this window.
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
@@ -810,6 +829,10 @@ private fun FloatingWindowFrame(
         modifier = Modifier
             .fillMaxSize()
             .clip(windowShape)
+            .then(
+                if (KeyWeaveWindow.highlighted.value) Modifier.border(3.dp, Color(0xFF329DFF), windowShape)
+                else Modifier,
+            )
             // Observe presses without consuming them. Canvas gestures retain
             // their original behavior while any press outside the control pill
             // returns its chrome to the compact One UI handle.

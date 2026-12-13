@@ -65,6 +65,43 @@ class FloatingWindowLockGestureTest {
     ).bufferedReader().use { it.readText() }
 
     @Test
+    fun bridgeTracksSessionsAndPreservesManualHighlightAcrossInput() {
+        var previous = 0
+        repeat(2) {
+            withLockedOverlay { fixture ->
+                instrumentation.runOnMainSync {
+                    val session = KeyWeaveWindow.session
+                    assertTrue(session != 0 && session != previous)
+                    assertEquals("stale_session", KeyWeaveWindow.execute(previous, "canvas.zoom.in"))
+                    assertEquals(null, KeyWeaveWindow.execute(session, "canvas.zoom.in"))
+                    assertEquals(1.2f, fixture.viewModel.uiState.value.canvasScale)
+                    previous = session
+                    KeyWeaveWindow.highlighted.value = true
+                    KeyWeaveWindow.input(MotionEvent.ACTION_HOVER_ENTER)
+                    assertEquals("enter", KeyWeaveWindow.event)
+                    KeyWeaveWindow.input(MotionEvent.ACTION_HOVER_EXIT)
+                    assertEquals("exit", KeyWeaveWindow.event)
+                    assertTrue(KeyWeaveWindow.highlighted.value)
+                }
+                gesture(fixture.origin + Offset(fixture.dp(80), fixture.dp(120)), Offset.Zero)
+                assertEquals("touch", KeyWeaveWindow.event)
+                instrumentation.runOnMainSync {
+                    KeyWeaveWindow.input(MotionEvent.ACTION_HOVER_ENTER)
+                    KeyWeaveWindow.input(MotionEvent.ACTION_HOVER_EXIT)
+                    assertTrue(KeyWeaveWindow.lastTouchInside)
+                }
+                gesture(fixture.origin + Offset(fixture.width + fixture.dp(16), fixture.dp(100)), Offset.Zero)
+                assertEquals("outside", KeyWeaveWindow.event)
+                assertEquals(false, KeyWeaveWindow.lastTouchInside)
+                assertTrue(KeyWeaveWindow.highlighted.value)
+            }
+            assertEquals(0, KeyWeaveWindow.session)
+            assertEquals("close", KeyWeaveWindow.event)
+            assertEquals(false, KeyWeaveWindow.highlighted.value)
+        }
+    }
+
+    @Test
     fun draggingHandleMovesOnlyTheWindow() = withLockedOverlay { fixture ->
         val before = fixture.viewModel.uiState.value
         val handle = fixture.origin + Offset(fixture.width / 2f, fixture.dp(20))

@@ -112,7 +112,7 @@ internal fun shouldOpenSceneFromImport(displayName: String?, mimeType: String?):
     return !mimeType.orEmpty().startsWith("image/", ignoreCase = true)
 }
 
-private fun PockRefAction.mutatesUnflattenedScene(): Boolean = when (this) {
+internal fun PockRefAction.mutatesUnflattenedScene(): Boolean = when (this) {
     PockRefAction.Undo,
     PockRefAction.Redo,
     PockRefAction.BeginSceneGesture,

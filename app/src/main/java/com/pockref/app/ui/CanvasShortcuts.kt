@@ -156,7 +156,7 @@ internal fun ShortcutDialog(onDismiss: () -> Unit) {
         title = { Text("键盘快捷键") },
         text = {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                item { Text("在 PockRef 主窗口使用。悬浮窗下，键盘由前台应用接收。") }
+                item { Text("主窗口支持以下快捷键。使用悬浮窗时，可在 KeyWeave 的 PockRef 软件预设中开启「悬浮窗联动」，用映射按键控制画布。") }
                 items(CanvasShortcut.entries) { shortcut ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(shortcut.label, Modifier.weight(1f))

@@ -51,6 +51,7 @@
         很多隐式 Intent (例如其他 app 的 ACTION_VIEW .pur 文件)
     -->
     <queries>
+        <package android:name="com.knj.keyweave" />
         <!-- 允许解析打开 .pur 场景文件的 Intent -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -113,6 +114,10 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <service
+            android:name=".KeyWeaveBridgeService"
+            android:exported="true" />
 
         <service
             android:name=".FloatingWindowService"
