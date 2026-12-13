@@ -1126,9 +1126,8 @@ data class PockRefUiState(
      * auto-saved snapshot. Computed in [PockRefViewModel.syncDirectSaveState]
      * and re-pushed to state on every change so the UI can render
      * the dirty marker (e.g. "Untitled 1 •") without recomputing
-     * the hash on every recomposition. False when the scene is
-     * empty (a fresh app start with no images doesn't need an
-     * unsaved marker, even though the snapshot hash is "blank").
+     * the hash on every recomposition. An empty scene without an
+     * associated file has no unsaved changes.
      */
     val hasUnsavedChanges: Boolean = false,
     /**

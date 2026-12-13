@@ -649,7 +649,7 @@ private fun createDocumentInTree(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun PockRefApp(
+internal fun PockRefApp(
     state: PockRefUiState,
     onAction: (PockRefAction) -> Unit,
     imageLazyLoader: com.pockref.app.data.PurFileParser? = null,
@@ -671,6 +671,7 @@ fun PockRefApp(
     onEnterFloatingWindow: () -> Unit = {},
     showFloatingWindowButton: Boolean = true,
     updateController: com.pockref.app.update.AppUpdateController? = null,
+    registerShortcutHandler: (((CanvasShortcut) -> Boolean) -> Unit)? = null,
 ) {
     val importLauncher = rememberLauncherForActivityResult(OpenMultipleDocuments()) { uris ->
         onAction(PockRefAction.ImportImages(uris))
@@ -1257,6 +1258,20 @@ fun PockRefApp(
     val chromePolicy = remember(state) { CanvasChromePolicy.resolve(state) }
     var topToolbarWidth by remember { mutableStateOf(224.dp) }
     var layerPanelExpanded by remember(state.isCanvasOpen) { mutableStateOf(false) }
+    var showShortcuts by rememberSaveable { mutableStateOf(false) }
+    if (showShortcuts) ShortcutDialog { showShortcuts = false }
+    androidx.compose.runtime.SideEffect {
+        registerShortcutHandler?.invoke { shortcut ->
+            if (isEditingSceneName || showShortcuts || !state.allowsShortcut(shortcut)) return@invoke false
+            when (shortcut) {
+                CanvasShortcut.HELP -> showShortcuts = true
+                CanvasShortcut.OPEN -> onOpenScene()
+                CanvasShortcut.IMPORT -> onImport()
+                else -> onAction(shortcut.resolve(state) ?: return@invoke false)
+            }
+            true
+        }
+    }
     LaunchedEffect(state.isCanvasOpen) {
         if (!state.isCanvasOpen && state.settingsSheetOpen) {
             onAction(PockRefAction.SetSettingsSheetOpen(false))
@@ -11382,7 +11397,7 @@ private fun UnsavedChangesDialog(isSaving: Boolean, onAction: (PockRefAction) ->
                 // dialog anymore. Drop the now-unused
                 // Surface / Row / Icon imports below if
                 // they're no longer referenced elsewhere.
-                Text("此文件有未保存的更改。关闭前是否保存？")
+                Text("此文件有未保存的更改。是否保存？")
             }
         },
         confirmButton = {

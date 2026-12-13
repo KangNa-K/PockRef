@@ -29,6 +29,8 @@ import com.pockref.app.model.isCanvasOpen
 import com.pockref.app.spen.SpenButtonDetector
 import com.pockref.app.spen.SpenMotionEventBridge
 import com.pockref.app.ui.PockRefAction
+import android.view.KeyEvent
+import com.pockref.app.ui.CanvasShortcut
 import com.pockref.app.ui.PockRefApp
 import com.pockref.app.ui.PockRefViewModel
 import com.pockref.app.ui.theme.PockRefTheme
@@ -36,6 +38,35 @@ import com.pockref.app.ui.theme.PockRefTheme
 class MainActivity : ComponentActivity() {
 
     private val viewModel: PockRefViewModel by viewModels()
+    private var handleShortcut: ((CanvasShortcut) -> Boolean)? = null
+    private val consumedKeys = mutableSetOf<Int>()
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if (event.action == KeyEvent.ACTION_UP && consumedKeys.remove(code)) return true
+        if (event.action != KeyEvent.ACTION_DOWN || event.isCanceled) return super.dispatchKeyEvent(event)
+        if (event.repeatCount > 0) return code in consumedKeys || super.dispatchKeyEvent(event)
+        consumedKeys.remove(code)
+        if (event.isMetaPressed || event.isFunctionPressed || event.isSymPressed ||
+            currentFocus?.onCheckIsTextEditor() == true
+        ) return super.dispatchKeyEvent(event)
+
+        val mask = KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON or KeyEvent.META_SHIFT_ON
+        val modifiers = event.modifiers and mask
+        val shortcut = CanvasShortcut.match(code, modifiers) ?: return super.dispatchKeyEvent(event)
+        val dispatchToFocusFirst = modifiers == 0 && when (code) {
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> true
+            else -> false
+        }
+        if (dispatchToFocusFirst && super.dispatchKeyEvent(event)) return true
+        if (handleShortcut?.invoke(shortcut) != true) {
+            return !dispatchToFocusFirst && super.dispatchKeyEvent(event)
+        }
+        consumedKeys.add(code)
+        return true
+    }
+
     private lateinit var recoverySessionManager: RecoverySessionManager
 
     /**
@@ -202,6 +233,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 PockRefApp(
+                    registerShortcutHandler = { handleShortcut = it },
                     state = state,
                     updateController = viewModel.appUpdateController,
                     onAction = viewModel::onAction,

@@ -70,9 +70,13 @@ internal fun BoardLibraryHeader(
                     shape = MaterialTheme.shapes.small, contentPadding = padding,
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = MaterialTheme.colorScheme.surface,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        contentColor = MaterialTheme.colorScheme.primary,
                     ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    border = BorderStroke(
+                        1.dp,
+                        if (enabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                        else MaterialTheme.colorScheme.outlineVariant,
+                    ),
                 ) {
                     Icon(Icons.Outlined.FolderOpen, null, Modifier.size(Dimens.ToolbarIcon))
                     Spacer(Modifier.width(8.dp))

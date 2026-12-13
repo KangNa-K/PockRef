@@ -29,8 +29,11 @@ internal object StudioMotion {
 internal val SelectionBlue = Color(0xFF6AD6FF)
 internal val SelectionEdge = Color(0xAA123446)
 
+private val LightAccent = Color(0xFF4757D6)
+private val DarkAccent = Color(0xFFB2BCFF)
+
 internal fun ColorScheme.forGlassPanel(): ColorScheme = if (surface.luminance() > 0.5f) {
-    copy(primary = Color(0xFF00688E), onSurfaceVariant = Color(0xFF5B606B), error = Color(0xFFAE2C34))
+    copy(primary = Color(0xFF394AC0), onSurfaceVariant = Color(0xFF5B606B), error = Color(0xFFAE2C34))
 } else {
     copy(error = Color(0xFFFF8B8E))
 }
@@ -41,10 +44,10 @@ internal fun studioColors(dark: Boolean) = with(if (dark) darkColorScheme() else
     val raised = if (dark) Color(0xFF2D3035) else Color(0xFFECEEF2)
     val ink = if (dark) Color(0xFFF0F1F3) else Color(0xFF202124)
     val secondaryInk = if (dark) Color(0xFFA5AAB4) else Color(0xFF626873)
-    val accent = if (dark) SelectionBlue else Color(0xFF006E96)
-    val accentInk = if (dark) Color(0xFF003547) else Color.White
-    val accentFill = if (dark) Color(0xFF164359) else Color(0xFFD9EFFA)
-    val accentText = if (dark) Color(0xFFB5E9FF) else Color(0xFF00394F)
+    val accent = if (dark) DarkAccent else LightAccent
+    val accentInk = if (dark) Color(0xFF18225F) else Color.White
+    val accentFill = if (dark) Color(0xFF303965) else Color(0xFFE5E9FF)
+    val accentText = if (dark) Color(0xFFDFE3FF) else Color(0xFF26347E)
     copy(
         primary = accent, onPrimary = accentInk,
         primaryContainer = accentFill, onPrimaryContainer = accentText,
@@ -62,7 +65,7 @@ internal fun studioColors(dark: Boolean) = with(if (dark) darkColorScheme() else
         surfaceContainerHighest = raised, surfaceTint = Color.Transparent,
         outline = secondaryInk,
         outlineVariant = if (dark) Color(0xFF383B41) else Color(0xFFDFE2E7),
-        inversePrimary = if (dark) Color(0xFF006E96) else SelectionBlue,
+        inversePrimary = if (dark) LightAccent else DarkAccent,
         inverseSurface = ink, inverseOnSurface = panel,
     )
 }

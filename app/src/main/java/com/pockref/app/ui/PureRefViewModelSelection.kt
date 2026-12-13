@@ -1,5 +1,6 @@
 package com.pockref.app.ui
 
+import com.pockref.app.model.PockRefUiState
 import android.graphics.RectF
 import com.pockref.app.model.SelectionMode
 import androidx.compose.ui.geometry.Offset
@@ -274,4 +275,26 @@ class PockRefViewModelSelection(private val mainVm: PockRefViewModel) {
             ).normalizeSelection()
         }
     }
+}
+
+internal fun PockRefUiState.selectAllCanvasImages(): PockRefUiState {
+    if (globalImageLock || lockCanvasFrozen || images.isEmpty()) return this
+    val ids = images.mapTo(linkedSetOf()) { it.id }
+    return copy(
+        selectedImageIds = ids,
+        selectedImageId = ids.last(),
+        selectedGroupIds = emptySet(),
+        boxSelectMode = false,
+        multiSelectMode = true,
+    ).normalizeSelection()
+}
+
+internal fun PockRefUiState.adjacentImageId(forward: Boolean): String? {
+    val members = groups.firstOrNull { it.id == editingGroupId }?.imageIds?.toSet()
+    val candidates = images.filter { !it.locked && (members == null || it.id in members) }
+    if (candidates.isEmpty()) return null
+    val index = candidates.indexOfFirst { it.id == selectedImageId }
+    if (index < 0) return if (forward) candidates.first().id else candidates.last().id
+    val step = if (forward) 1 else -1
+    return candidates[(index + step + candidates.size) % candidates.size].id
 }

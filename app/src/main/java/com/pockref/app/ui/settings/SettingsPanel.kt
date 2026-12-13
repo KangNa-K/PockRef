@@ -6,6 +6,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -57,6 +59,8 @@ internal fun BoxScope.SettingsPanel(
 
 @Composable
 internal fun SettingsSheetHeader(modifier: Modifier = Modifier) {
+    var showShortcuts by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    if (showShortcuts) com.pockref.app.ui.ShortcutDialog { showShortcuts = false }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier.fillMaxWidth().height(56.dp)
@@ -66,5 +70,6 @@ internal fun SettingsSheetHeader(modifier: Modifier = Modifier) {
             tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
         Text("设置", style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(start = 10.dp).weight(1f))
+        TextButton(onClick = { showShortcuts = true }) { Text("键盘快捷键") }
     }
 }

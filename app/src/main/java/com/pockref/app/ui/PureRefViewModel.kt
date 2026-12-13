@@ -740,12 +740,8 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
     }
 
     internal fun syncDirectSaveState() {
-        val directSave = isImportedPurFile && currentSceneUri != null && hasUnsavedChanges
-        val current = _uiState.value
-        val hasSceneContent = current.images.isNotEmpty() ||
-            current.markupStrokes.isNotEmpty() ||
-            current.markupTexts.isNotEmpty()
-        val dirty = hasUnsavedChanges && hasSceneContent
+        val dirty = hasUnsavedChanges
+        val directSave = isImportedPurFile && currentSceneUri != null && dirty
         val cur = _uiState.value
         if (cur.canDirectSave != directSave || cur.hasUnsavedChanges != dirty) {
             _uiState.update { it.copy(canDirectSave = directSave, hasUnsavedChanges = dirty) }
@@ -767,7 +763,7 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
     val hasUnsavedChanges: Boolean
         get() {
             val scene = _uiState.value.toScene()
-            if (scene.images.isEmpty() && scene.markupStrokes.isEmpty() && scene.markupTexts.isEmpty()) {
+            if (currentSceneUri == null && !_uiState.value.hasSceneContent) {
                 return false
             }
             val currentHash = computeQuickHash(scene)
@@ -841,7 +837,7 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
             reportError("只能打开 .pur 场景文件")
             return
         }
-        sceneController.loadScene(uri)
+        sceneController.onOpenScene(uri)
     }
 
     fun onAction(action: PockRefAction) {
@@ -853,6 +849,21 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
         when (action) {
             PockRefAction.ResetView -> batchController.resetView()
             PockRefAction.FitToScreen -> batchController.fitToScreen()
+            PockRefAction.SelectAllImages -> _uiState.update { it.selectAllCanvasImages() }
+            PockRefAction.FocusSelection -> batchController.focusSelection()
+            is PockRefAction.FocusAdjacent -> {
+                val current = _uiState.value
+                current.adjacentImageId(action.forward)?.let { id ->
+                    _uiState.update { state -> state.copy(
+                        selectedImageId = id,
+                        selectedImageIds = setOf(id),
+                        selectedGroupIds = emptySet(),
+                        multiSelectMode = false,
+                        boxSelectMode = false,
+                    ).normalizeSelection() }
+                    if (current.fittedImageId != id) transformController.fitImageToScreen(id)
+                }
+            }
             PockRefAction.Undo -> {
                 if (_uiState.value.markupModeActive) undoMarkupStep() else transformController.undo()
             }
@@ -866,7 +877,7 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
             PockRefAction.CloseBlankCanvas -> closeBlankCanvas()
             is PockRefAction.OpenSceneFromPicker -> openSceneFromPicker(action.uri)
             is PockRefAction.SaveScene -> sceneController.saveScene(action.uri)
-            is PockRefAction.OpenRecentScene -> sceneController.loadScene(
+            is PockRefAction.OpenRecentScene -> sceneController.onOpenScene(
                 action.uri.toUri(),
                 dropRecentOnFailure = true,
             )

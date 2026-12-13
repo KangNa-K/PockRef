@@ -325,6 +325,16 @@ class PockRefViewModelBatch(private val mainVm: PockRefViewModel) {
         fitToScreen(mainVm._uiState.value.images)
     }
 
+    fun focusSelection() {
+        val state = mainVm._uiState.value
+        val selected = state.images.filter { it.id in state.selectedImageIds }
+        when (selected.size) {
+            0 -> return
+            1 -> mainVm.transformController.fitImageToScreen(selected.single().id)
+            else -> fitToScreen(selected)
+        }
+    }
+
     private fun fitToScreen(targetImages: List<com.pockref.app.model.SceneImage>) {
         val state = mainVm._uiState.value
         val images = targetImages

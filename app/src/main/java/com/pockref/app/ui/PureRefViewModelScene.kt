@@ -43,6 +43,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.update
 
 class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
+    private data class SceneToOpen(val uri: Uri, val dropRecentOnFailure: Boolean)
+
+    private var sceneToOpenAfterConfirmation: SceneToOpen? = null
 
     private val supportedImageMimes = setOf(
         "image/jpeg", "image/png", "image/webp", "image/gif",
@@ -904,6 +907,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
 
     fun cancelBatchOptimize() {
         mainVm.imageOptimizer.cancelBatchOptimize()
+        sceneToOpenAfterConfirmation = null
         mainVm._uiState.update {
             it.copy(
                 batchOptimizeState = com.pockref.app.model.BatchOptimizeState(
@@ -1035,7 +1039,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
     private fun finishPendingClose(saved: Boolean) {
         if (!mainVm._uiState.value.pendingCloseAfterSave) return
         mainVm._uiState.update { it.copy(pendingCloseAfterSave = false) }
-        if (saved) closeScene()
+        if (saved) completeSceneTransition()
         else mainVm._uiState.update { it.copy(showUnsavedChangesDialog = true) }
     }
 
@@ -1870,13 +1874,28 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         }
     }
 
-    fun onCloseScene() {
+    fun onOpenScene(uri: Uri, dropRecentOnFailure: Boolean = false) {
+        val state = mainVm._uiState.value
+        if (state.isBusy || state.isSaving || state.showBatchOptimizeConfirm || state.batchOptimizeState.isRunning) return
+        requestSceneTransition(SceneToOpen(uri, dropRecentOnFailure))
+    }
+
+    fun onCloseScene() = requestSceneTransition()
+
+    private fun requestSceneTransition(sceneToOpen: SceneToOpen? = null) {
         if (mainVm._uiState.value.isSaving) return
+        sceneToOpenAfterConfirmation = sceneToOpen
         if (mainVm.hasUnsavedChanges) {
             mainVm._uiState.update { it.copy(showUnsavedChangesDialog = true) }
         } else {
-            closeScene()
+            completeSceneTransition()
         }
+    }
+
+    private fun completeSceneTransition() {
+        val sceneToOpen = sceneToOpenAfterConfirmation
+        sceneToOpenAfterConfirmation = null
+        if (sceneToOpen == null) closeScene() else loadScene(sceneToOpen.uri, sceneToOpen.dropRecentOnFailure)
     }
 
     fun onUnsavedDialogSave() {
@@ -1928,10 +1947,11 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
 
     fun onUnsavedDialogDiscard() {
         mainVm._uiState.update { it.copy(showUnsavedChangesDialog = false) }
-        closeScene()
+        completeSceneTransition()
     }
 
     fun onUnsavedDialogCancel() {
+        sceneToOpenAfterConfirmation = null
         mainVm._uiState.update { it.copy(showUnsavedChangesDialog = false) }
     }
 
@@ -2046,6 +2066,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
     }
 
     fun dismissSaveSceneNameDialog() {
+        sceneToOpenAfterConfirmation = null
         mainVm._uiState.update {
             it.copy(
                 showSaveSceneNameDialog = false,
