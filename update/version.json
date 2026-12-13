@@ -1,9 +1,9 @@
 {
-  "versionCode": 59,
-  "versionName": "2.5.13",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/869347442",
-  "sha256": "04690758503838a09bda4ace4d43c14c93fa244e63328d9009b2b1d6715008a5",
+  "versionCode": 60,
+  "versionName": "2.6.0",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/875361232",
+  "sha256": "81999002bdb4583570b3106a123022501b9474f2d845649535992939765e8c00",
   "size": 3628170,
-  "notes": "全新 Studio 界面与自适应画板作品库，统一中性灰阶、冰蓝强调色和磨砂材质；优化设置、图层与图片选中状态，去掉悬浮工具栏和弹窗阴影，并修复磨砂与 HD 控件叠加时的渲染问题。",
-  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.5.13"
+  "notes": "新增 40 项外接键盘快捷键及应用内快捷键表，支持首页粘贴图片和缩放滑杆方向键操作。修复删空图板后的未保存确认，并更新深浅主题的强调色。",
+  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.6.0"
 }
