@@ -37,6 +37,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,6 +46,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Minimize
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -346,9 +349,17 @@ class FloatingWindowService : Service() {
                 onEvent = host.onSpenEvent,
             ),
         )
+        var minimalMode by mutableStateOf(preferences().getBoolean(KEY_MINIMAL_MODE, false))
+        fun toggleMinimalMode() {
+            minimalMode = !minimalMode
+            preferences().edit { putBoolean(KEY_MINIMAL_MODE, minimalMode) }
+        }
         val view = SpenInputFrameLayout(overlayContext, { id ->
             if (FloatingWindowSession.current()?.viewModel !== host.viewModel) "window_closed"
-            else host.viewModel.uiState.value.dispatchKeyWeave(id, host.viewModel::onAction)
+            else if (id == "window.toggle_minimal") {
+                toggleMinimalMode()
+                null
+            } else host.viewModel.uiState.value.dispatchKeyWeave(id, host.viewModel::onAction)
         }) { event ->
             KeyWeaveWindow.input(event.actionMasked)
             inputBridge.onButtonState(event.buttonState)
@@ -377,6 +388,8 @@ class FloatingWindowService : Service() {
                             FloatingWindowFrame(
                                 viewModel = host.viewModel,
                                 state = state,
+                                minimalMode = minimalMode,
+                                onToggleMinimalMode = ::toggleMinimalMode,
                                 onDragStart = ::beginWindowDrag,
                                 onDrag = ::dragWindow,
                                 onDragEnd = ::finishWindowDrag,
@@ -735,6 +748,7 @@ class FloatingWindowService : Service() {
         private const val NOTIFICATION_CHANNEL_ID = "floating_window"
         private const val NOTIFICATION_ID = 1001
         private const val PREFERENCES_NAME = "pockref_floating_window"
+        private const val KEY_MINIMAL_MODE = "minimal_mode"
         private const val KEY_WIDTH = "width"
         private const val KEY_HEIGHT = "height"
         private const val KEY_X = "x"
@@ -812,6 +826,8 @@ private fun Modifier.floatingWindowHandleGesture(
 
 @Composable
 private fun FloatingWindowFrame(
+    minimalMode: Boolean,
+    onToggleMinimalMode: () -> Unit,
     viewModel: PockRefViewModel,
     state: com.pockref.app.model.PockRefUiState,
     onDragStart: () -> Unit,
@@ -821,7 +837,7 @@ private fun FloatingWindowFrame(
     onMinimize: () -> Unit,
     onCloseFloatingWindow: () -> Unit,
 ) {
-    var controlsExpanded by remember { mutableStateOf(false) }
+    var controlsExpanded by remember(minimalMode) { mutableStateOf(false) }
     var controlsBounds by remember { mutableStateOf(Rect.Zero) }
     val windowShape = RoundedCornerShape(28.dp)
 
@@ -860,6 +876,7 @@ private fun FloatingWindowFrame(
                 onStartLogExport = viewModel::startLogExport,
                 exportInProgressFlow = viewModel.logExportInProgress,
                 showFloatingWindowButton = false,
+                minimalMode = minimalMode,
             )
         }
 
@@ -899,10 +916,18 @@ private fun FloatingWindowFrame(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.widthIn(max = 196.dp).padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
+                    val buttonModifier = Modifier.weight(1f).size(46.dp)
+                    IconButton(modifier = buttonModifier, onClick = onToggleMinimalMode) {
+                        Icon(
+                            imageVector = if (minimalMode) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                            contentDescription = if (minimalMode) "退出极简模式" else "进入极简模式",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                     IconButton(
-                        modifier = Modifier.size(46.dp),
+                        modifier = buttonModifier,
                         onClick = onMinimize,
                     ) {
                         Icon(
@@ -912,7 +937,7 @@ private fun FloatingWindowFrame(
                         )
                     }
                     IconButton(
-                        modifier = Modifier.size(46.dp),
+                        modifier = buttonModifier,
                         onClick = onRestoreFullScreen,
                     ) {
                         Icon(
@@ -922,7 +947,7 @@ private fun FloatingWindowFrame(
                         )
                     }
                     IconButton(
-                        modifier = Modifier.size(46.dp),
+                        modifier = buttonModifier,
                         onClick = onCloseFloatingWindow,
                     ) {
                         Icon(

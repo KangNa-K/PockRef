@@ -670,6 +670,7 @@ internal fun PockRefApp(
     exportInProgressFlow: StateFlow<Boolean> = MutableStateFlow(false),
     onEnterFloatingWindow: () -> Unit = {},
     showFloatingWindowButton: Boolean = true,
+    minimalMode: Boolean = false,
     updateController: com.pockref.app.update.AppUpdateController? = null,
     registerShortcutHandler: (((CanvasShortcut) -> Boolean) -> Unit)? = null,
 ) {
@@ -1255,9 +1256,17 @@ internal fun PockRefApp(
         }
     }
 
-    val chromePolicy = remember(state) { CanvasChromePolicy.resolve(state) }
+
+    val chromePolicy = remember(state, minimalMode) { CanvasChromePolicy.resolve(state, minimalMode) }
+    LaunchedEffect(minimalMode) {
+        if (minimalMode) {
+            if (isEditingSceneName) dismissSceneNameEdit()
+            if (state.importSourceMenuOpen) onAction(PockRefAction.SetImportSourceMenuOpen(false))
+            if (state.settingsSheetOpen) onAction(PockRefAction.SetSettingsSheetOpen(false))
+        }
+    }
     var topToolbarWidth by remember { mutableStateOf(224.dp) }
-    var layerPanelExpanded by remember(state.isCanvasOpen) { mutableStateOf(false) }
+    var layerPanelExpanded by remember(state.isCanvasOpen, minimalMode) { mutableStateOf(false) }
     var showShortcuts by rememberSaveable { mutableStateOf(false) }
     if (showShortcuts) ShortcutDialog { showShortcuts = false }
     androidx.compose.runtime.SideEffect {
@@ -1461,6 +1470,7 @@ internal fun PockRefApp(
             val actionPanelBottomInset = Dimens.CornerInset
             CanvasPanel(
                 onOpenScene = onOpenScene,
+                chromePolicy = chromePolicy,
                 showMinimap = showFloatingWindowButton,
                 layerPanelBottomInset = actionPanelBottomInset,
                 layerPanelExpanded = layerPanelExpanded,
@@ -1566,200 +1576,203 @@ internal fun PockRefApp(
             // visible FAB tap dismisses the popup without running layout.
             // A newly-created blank canvas is still an open canvas and should
             // keep the bottom-right auto-layout/action panel available.
-            if (chromePolicy.showActionPanel) {
-                BottomRightActionPanel(
-                    settingsOpen = state.settingsSheetOpen,
-                    layersOpen = layerPanelExpanded,
-                    showLayerButton = chromePolicy.showLayerPanel,
-                    onOpenLayers = { layerPanelExpanded = !layerPanelExpanded },
-                    bottomInset = actionPanelBottomInset,
-                    onAction = { action ->
-                        if (state.importSourceMenuOpen) {
-                            onAction(PockRefAction.SetImportSourceMenuOpen(false))
-                        }
-                        if (isEditingSceneName) dismissSceneNameEdit()
-                        onAction(action)
-                    },
-                    onSaveScene = onSaveScene,
-                    onExportCanvas = { onAction(PockRefAction.ExportCanvas) },
-                )
-            }
-            //
-            // V_NOW (2026-06-08 速写练习 focus-mode
-            // revision): gate on
-            // [state.practiceState == null] so the top
-            // toolbar (recent-files menu, scene-name
-            // editor, 3-dots menu, save button) is
-            // skipped during practice. Same reasoning as
-            // the FAB below — skipping the render
-            // avoids the toolbar's internal
-            // remember{ mutableStateOf(...) } slots
-            // from staying allocated, and ensures no
-            // menu state from a previous session
-            // bleeds into the next.
-            //
-            // V_NOW (2026-06-08 启动页不要显示顶栏和全局锁):
-            // also gate on [state.images.isNotEmpty()]
-            // so the start screen (no images, just the
-            // empty-canvas hero) doesn't show the top
-            // toolbar OR the global-lock button. The
-            // empty state has its own Import / Open .pur
-            // buttons in [EmptyCanvasState] which cover
-            // the same entry points — the toolbar's
-            // recent-files menu, scene-name editor,
-            // 3-dots menu, save button, and lock toggle
-            // are all redundant (or meaningless, for the
-            // lock) when there's no scene to act on. The
-            // FAB ([PockRefAction.ImportImages]) is NOT
-            // gated by this — it stays visible on the
-            // start screen because it's the primary "add
-            // your first image" affordance.
-            // A temporary blank canvas has no lockable scene content, so its
-            // add/open toolbar must remain reachable even if lock mode was
-            // persisted from the previous scene.
-            if (chromePolicy.showTopToolbar) {
-                TopToolbar(
-                onWidthChanged = { topToolbarWidth = with(chromeDensity) { it.toDp() } },
-                state = state,
-                // V_NOW: any click on the top toolbar
-                // collapses the right-bottom action panel
-                // (the panel's "you're done here" signal).
-                // Wrapping at the call site (rather than in
-                // every TopToolbar button handler) keeps the
-                // chrome-mutex contract local to the parent:
-                // the toolbar itself stays oblivious. The
-                // panel's own items (Import, Save, etc.) are
-                // NOT wrapped, so clicking inside the panel
-                // doesn't dismiss itself. The
-                // SelectionFloatingToolbar's click handlers
-                // are also unwrapped, since by the time the
-                // selection toolbar is up the right-bottom
-                // panel is already collapsed.
-                onAction = { action ->
-                    onAction(action)
-                    onAction(PockRefAction.DismissBottomRightPanel)
-                },
-                // V_NOW (2026-06-10 unified popup parity):
-                // import popup state hoisted to [PockRefApp]
-                // pattern. Drives (a) the parent scrim
-                // tap-outside dismiss and (b) the
-                // [ToolbarIconButton.active] highlight on
-                // the import button itself. State is sourced
-                // from [PockRefUiState.importSourceMenuOpen]
-                // (added when the import-source menu was
-                // first introduced) so the visibility
-                // survives recomposition and could be
-                // driven by another chrome element in the
-                // future if needed.
-                importSourceMenuOpen = state.importSourceMenuOpen,
-                onImportSourceMenuOpenChange = {
-                    onAction(PockRefAction.SetImportSourceMenuOpen(it))
-                },
-                // V_NOW (2026-06-10 #2 import popup user spec
-                // "顶栏 import 按钮 tap 后弹 3 选项 popup:
-                // 相册 / 剪贴板 / 文件"): the [+] import
-                // button now opens a transient in-toolbar
-                // popup (sibling [AnimatedVisibility] in
-                // the toolbar Surface, mirroring the
-                // recent-files popup) instead of going
-                // straight to the SAF picker. Three
-                // options — gallery
-                // ([photoPickerLauncher] = Android 13+
-                // PhotoPicker, auto-fallback to SAF on
-                // older), clipboard
-                // ([onImportFromClipboard] =
-                // ClipboardManager read), and files
-                // ([onImport] = the existing SAF
-                // [OpenMultipleDocuments] path). Empty-
-                // canvas state still has its own
-                // [EmptyCanvasState] import button that calls
-                // [onImport] directly (intentionally NOT
-                // routed through the dropdown — a popup
-                // anchored to the top toolbar would jump to a
-                // screen corner when the user taps a button
-                // in the canvas center).
-                onPickGallery = {
-                    photoPickerLauncher.launch(
-                        androidx.activity.result.PickVisualMediaRequest(
-                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
-                        ),
+            CanvasTools(chromePolicy.showToolbars) {
+                if (chromePolicy.showActionPanel) {
+                    BottomRightActionPanel(
+                        settingsOpen = state.settingsSheetOpen,
+                        layersOpen = layerPanelExpanded,
+                        showLayerButton = chromePolicy.showLayerPanel,
+                        onOpenLayers = { layerPanelExpanded = !layerPanelExpanded },
+                        bottomInset = actionPanelBottomInset,
+                        onAction = { action ->
+                            if (state.importSourceMenuOpen) {
+                                onAction(PockRefAction.SetImportSourceMenuOpen(false))
+                            }
+                            if (isEditingSceneName) dismissSceneNameEdit()
+                            onAction(action)
+                        },
+                        onSaveScene = onSaveScene,
+                        onExportCanvas = { onAction(PockRefAction.ExportCanvas) },
                     )
-                },
-                onPickClipboard = onImportFromClipboard,
-                onPickFiles = onImport,
-                onOpenScene = onOpenScene,
-                onEnterFloatingWindow = onEnterFloatingWindow,
-                showFloatingWindowButton = showFloatingWindowButton,
-                onTakePhoto = {
-                    try {
-                        val photoDir = context.getExternalFilesDir(
-                            android.os.Environment.DIRECTORY_PICTURES,
-                        ) ?: context.cacheDir
-                        photoDir.mkdirs()
-                        val photoFile = java.io.File.createTempFile(
-                            "pockref_camera_", ".jpg", photoDir,
+                }
+                //
+                // V_NOW (2026-06-08 速写练习 focus-mode
+                // revision): gate on
+                // [state.practiceState == null] so the top
+                // toolbar (recent-files menu, scene-name
+                // editor, 3-dots menu, save button) is
+                // skipped during practice. Same reasoning as
+                // the FAB below — skipping the render
+                // avoids the toolbar's internal
+                // remember{ mutableStateOf(...) } slots
+                // from staying allocated, and ensures no
+                // menu state from a previous session
+                // bleeds into the next.
+                //
+                // V_NOW (2026-06-08 启动页不要显示顶栏和全局锁):
+                // also gate on [state.images.isNotEmpty()]
+                // so the start screen (no images, just the
+                // empty-canvas hero) doesn't show the top
+                // toolbar OR the global-lock button. The
+                // empty state has its own Import / Open .pur
+                // buttons in [EmptyCanvasState] which cover
+                // the same entry points — the toolbar's
+                // recent-files menu, scene-name editor,
+                // 3-dots menu, save button, and lock toggle
+                // are all redundant (or meaningless, for the
+                // lock) when there's no scene to act on. The
+                // FAB ([PockRefAction.ImportImages]) is NOT
+                // gated by this — it stays visible on the
+                // start screen because it's the primary "add
+                // your first image" affordance.
+                // A temporary blank canvas has no lockable scene content, so its
+                // add/open toolbar must remain reachable even if lock mode was
+                // persisted from the previous scene.
+                if (chromePolicy.showTopToolbar) {
+                    TopToolbar(
+                    onWidthChanged = { topToolbarWidth = with(chromeDensity) { it.toDp() } },
+                    state = state,
+                    // V_NOW: any click on the top toolbar
+                    // collapses the right-bottom action panel
+                    // (the panel's "you're done here" signal).
+                    // Wrapping at the call site (rather than in
+                    // every TopToolbar button handler) keeps the
+                    // chrome-mutex contract local to the parent:
+                    // the toolbar itself stays oblivious. The
+                    // panel's own items (Import, Save, etc.) are
+                    // NOT wrapped, so clicking inside the panel
+                    // doesn't dismiss itself. The
+                    // SelectionFloatingToolbar's click handlers
+                    // are also unwrapped, since by the time the
+                    // selection toolbar is up the right-bottom
+                    // panel is already collapsed.
+                    onAction = { action ->
+                        onAction(action)
+                        onAction(PockRefAction.DismissBottomRightPanel)
+                    },
+                    // V_NOW (2026-06-10 unified popup parity):
+                    // import popup state hoisted to [PockRefApp]
+                    // pattern. Drives (a) the parent scrim
+                    // tap-outside dismiss and (b) the
+                    // [ToolbarIconButton.active] highlight on
+                    // the import button itself. State is sourced
+                    // from [PockRefUiState.importSourceMenuOpen]
+                    // (added when the import-source menu was
+                    // first introduced) so the visibility
+                    // survives recomposition and could be
+                    // driven by another chrome element in the
+                    // future if needed.
+                    importSourceMenuOpen = state.importSourceMenuOpen,
+                    onImportSourceMenuOpenChange = {
+                        onAction(PockRefAction.SetImportSourceMenuOpen(it))
+                    },
+                    // V_NOW (2026-06-10 #2 import popup user spec
+                    // "顶栏 import 按钮 tap 后弹 3 选项 popup:
+                    // 相册 / 剪贴板 / 文件"): the [+] import
+                    // button now opens a transient in-toolbar
+                    // popup (sibling [AnimatedVisibility] in
+                    // the toolbar Surface, mirroring the
+                    // recent-files popup) instead of going
+                    // straight to the SAF picker. Three
+                    // options — gallery
+                    // ([photoPickerLauncher] = Android 13+
+                    // PhotoPicker, auto-fallback to SAF on
+                    // older), clipboard
+                    // ([onImportFromClipboard] =
+                    // ClipboardManager read), and files
+                    // ([onImport] = the existing SAF
+                    // [OpenMultipleDocuments] path). Empty-
+                    // canvas state still has its own
+                    // [EmptyCanvasState] import button that calls
+                    // [onImport] directly (intentionally NOT
+                    // routed through the dropdown — a popup
+                    // anchored to the top toolbar would jump to a
+                    // screen corner when the user taps a button
+                    // in the canvas center).
+                    onPickGallery = {
+                        photoPickerLauncher.launch(
+                            androidx.activity.result.PickVisualMediaRequest(
+                                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                            ),
                         )
-                        val uri = androidx.core.content.FileProvider.getUriForFile(
-                            context,
-                            "${context.packageName}.fileprovider",
-                            photoFile,
-                        )
-                        cameraPhotoUri.value = uri
-                        // V_NOW (2026-06-11): Samsung OneUI 6
-                        // requires the CALLING app to hold
-                        // CAMERA runtime permission before
-                        // resolving ACTION_IMAGE_CAPTURE. Check
-                        // first; if not granted, request via
-                        // the permission launcher and defer
-                        // cameraLauncher.launch() to the
-                        // permission callback.
-                        val hasCameraPermission = androidx.core.content.ContextCompat.checkSelfPermission(
-                            context,
-                            android.Manifest.permission.CAMERA,
-                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                        if (hasCameraPermission) {
-                            cameraLauncher.launch(uri)
-                        } else {
-                            cameraPermissionLauncher.launch(
+                    },
+                    onPickClipboard = onImportFromClipboard,
+                    onPickFiles = onImport,
+                    onOpenScene = onOpenScene,
+                    onEnterFloatingWindow = onEnterFloatingWindow,
+                    showFloatingWindowButton = showFloatingWindowButton,
+                    onTakePhoto = {
+                        try {
+                            val photoDir = context.getExternalFilesDir(
+                                android.os.Environment.DIRECTORY_PICTURES,
+                            ) ?: context.cacheDir
+                            photoDir.mkdirs()
+                            val photoFile = java.io.File.createTempFile(
+                                "pockref_camera_", ".jpg", photoDir,
+                            )
+                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                photoFile,
+                            )
+                            cameraPhotoUri.value = uri
+                            // V_NOW (2026-06-11): Samsung OneUI 6
+                            // requires the CALLING app to hold
+                            // CAMERA runtime permission before
+                            // resolving ACTION_IMAGE_CAPTURE. Check
+                            // first; if not granted, request via
+                            // the permission launcher and defer
+                            // cameraLauncher.launch() to the
+                            // permission callback.
+                            val hasCameraPermission = androidx.core.content.ContextCompat.checkSelfPermission(
+                                context,
                                 android.Manifest.permission.CAMERA,
+                            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                            if (hasCameraPermission) {
+                                cameraLauncher.launch(uri)
+                            } else {
+                                cameraPermissionLauncher.launch(
+                                    android.Manifest.permission.CAMERA,
+                                )
+                            }
+                        } catch (t: Throwable) {
+                            android.util.Log.e(
+                                "PockRefCamera",
+                                "takePhoto failed",
+                                t,
                             )
                         }
-                    } catch (t: Throwable) {
-                        android.util.Log.e(
-                            "PockRefCamera",
-                            "takePhoto failed",
-                            t,
-                        )
-                    }
-                },
-                // V_NOW: parent container's max width, captured by
-                // the [BoxWithConstraints] wrapper at the call site
-                // (was [Box] before). The toolbar uses this to cap
-                // its own width so the right edge can never sit
-                // closer than [Dimens.CornerInset] (24dp) from the
-                // window's right edge — even if the title + actions
-                // would otherwise force the toolbar surface to grow
-                // past the safe area or wrap to a second line. The
-                // three corner-chrome elements (top toolbar,
-                // bottom-left minimap, bottom-right action panel)
-                // all share the 24dp CornerInset token so their
-                // adjacent edges line up regardless of content size.
-                parentMaxWidth = if (chromePolicy.showGlobalLock) maxWidth - Dimens.BottomPanelChromeSize - 8.dp else maxWidth,
-                // V_NOW: bumped from [Dimens.EdgeInset] (16dp) to
-                // [Dimens.CornerInset] (24dp) for both top + start
-                // — the three corner chrome elements now share the
-                // 24dp value so the toolbar's top + left sit on the
-                // same grid as the minimap's left + bottom and the
-                // bottom-right action panel's right + bottom. The
-                // right edge is enforced by the [widthIn] cap inside
-                // [TopToolbar] using [parentMaxWidth].
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(
-                        top = statusBarTopDp + Dimens.CornerInset,
-                        start = Dimens.CornerInset,
-                    ),
-            )
+                    },
+                    // V_NOW: parent container's max width, captured by
+                    // the [BoxWithConstraints] wrapper at the call site
+                    // (was [Box] before). The toolbar uses this to cap
+                    // its own width so the right edge can never sit
+                    // closer than [Dimens.CornerInset] (24dp) from the
+                    // window's right edge — even if the title + actions
+                    // would otherwise force the toolbar surface to grow
+                    // past the safe area or wrap to a second line. The
+                    // three corner-chrome elements (top toolbar,
+                    // bottom-left minimap, bottom-right action panel)
+                    // all share the 24dp CornerInset token so their
+                    // adjacent edges line up regardless of content size.
+                    parentMaxWidth = this@BoxWithConstraints.maxWidth -
+                        if (chromePolicy.showGlobalLock) Dimens.BottomPanelChromeSize + 8.dp else 0.dp,
+                    // V_NOW: bumped from [Dimens.EdgeInset] (16dp) to
+                    // [Dimens.CornerInset] (24dp) for both top + start
+                    // — the three corner chrome elements now share the
+                    // 24dp value so the toolbar's top + left sit on the
+                    // same grid as the minimap's left + bottom and the
+                    // bottom-right action panel's right + bottom. The
+                    // right edge is enforced by the [widthIn] cap inside
+                    // [TopToolbar] using [parentMaxWidth].
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(
+                            top = statusBarTopDp + Dimens.CornerInset,
+                            start = Dimens.CornerInset,
+                        ),
+                )
+                }
             }
             androidx.compose.runtime.CompositionLocalProvider(
                 com.pockref.app.ui.settings.LocalAppUpdateController provides updateController,
@@ -1862,37 +1875,29 @@ internal fun PockRefApp(
             // [ToggleGlobalImageLock] and
             // [ToggleLockCanvasFrozen] reducers for
             // the two reset paths).
-            if (state.practiceState == null && !state.markupModeActive &&
-                !state.lockButtonHidden) {
-                val hasLockButton = chromePolicy.showGlobalLock
-                val hasMarkup = state.markupStrokes.any { it.isRenderable } ||
-                    state.markupTexts.any { it.text.isNotBlank() }
-                if (hasMarkup) {
-                    MarkupVisibilityButton(
-                        visible = state.markupVisible,
-                        hasLockButton = hasLockButton,
-                        onToggle = { onAction(PockRefAction.ToggleMarkupVisibility) },
-                        statusBarTopDp = statusBarTopDp,
-                    )
+            CanvasTools(chromePolicy.showToolbars) {
+                if (state.practiceState == null && !state.markupModeActive &&
+                    !state.lockButtonHidden) {
+                    val hasLockButton = chromePolicy.showGlobalLock
+                    val hasMarkup = state.markupStrokes.any { it.isRenderable } ||
+                        state.markupTexts.any { it.text.isNotBlank() }
+                    if (hasMarkup) {
+                        MarkupVisibilityButton(
+                            visible = state.markupVisible,
+                            hasLockButton = hasLockButton,
+                            onToggle = { onAction(PockRefAction.ToggleMarkupVisibility) },
+                            statusBarTopDp = statusBarTopDp,
+                        )
+                    }
+                    if (hasLockButton) {
+                        GlobalLockButton(
+                            state = state,
+                            onAction = onAction,
+                            statusBarTopDp = statusBarTopDp,
+                        )
+                    }
                 }
-                if (hasLockButton) {
-            // V_NOW (2026-06-10): the global-lock button
-            // is extracted to [GlobalLockButton] so the
-            // [combinedClickable] opt-in lives at the
-            // helper-function level (rather than ad-hoc on
-            // a `val` declaration, which doesn't propagate
-            // to nested lambda call-sites). The helper
-            // carries the full visual / interaction spec;
-            // see its doc-comment for the three-state
-            // machine (OFF / SOFT / HARD) and the
-            // click / long-press dispatch matrix.
-            GlobalLockButton(
-                state = state,
-                onAction = onAction,
-                statusBarTopDp = statusBarTopDp,
-            )
-                }
-            }  // close if (state.practiceState == null) gating the lock toggle
+            }
 
             if (state.isBusy && !state.batchOptimizeState.isRunning) {
                 Box(
@@ -2048,8 +2053,8 @@ internal fun PockRefApp(
                 sample = state.colorSample,
                 lens = colorSamplerLens.value,
                 bitmap = colorSamplerLens.value?.let { canvasBitmapCache[it.image.id]?.second },
-                showPanel = !chromePolicy.showSelectionPanel || colorPanelAboveHover,
-                panelBounds = colorPanelBounds.value?.takeIf { chromePolicy.showSelectionPanel && colorPanelAboveHover }
+                showPanel = !chromePolicy.showToolbars || !chromePolicy.showSelectionPanel || colorPanelAboveHover,
+                panelBounds = colorPanelBounds.value?.takeIf { chromePolicy.showToolbars && chromePolicy.showSelectionPanel && colorPanelAboveHover }
                     ?.translate(-colorOverlayOrigin),
                 onClose = { onAction(PockRefAction.SetColorSample(null)) },
             )
@@ -2067,10 +2072,22 @@ internal fun PockRefApp(
 }
 
 @Composable
+private fun CanvasTools(visible: Boolean, content: @Composable BoxScope.() -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(150)),
+        exit = fadeOut(tween(150)),
+    ) {
+        Box(Modifier.fillMaxSize(), content = content)
+    }
+}
+
+@Composable
 private fun CanvasPanel(
     state: PockRefUiState,
     onAction: (PockRefAction) -> Unit,
     onOpenScene: () -> Unit,
+    chromePolicy: CanvasChromePolicy,
     showMinimap: Boolean,
     hoverProgress: Float,
     pinnedHoverPreview: MutableState<PinnedHoverPreview?>,
@@ -2112,7 +2129,7 @@ private fun CanvasPanel(
     // WindowInsets read per recomposition, which is negligible.
     val statusBarTopPx = WindowInsets.statusBars.getTop(LocalDensity.current)
     val statusBarTopDp = with(LocalDensity.current) { statusBarTopPx.toDp() }
-    val chromePolicy = remember(state) { CanvasChromePolicy.resolve(state) }
+
     // V_NOW (2026-06-10, "全局锁定/冻结模式只显示
     // 全局锁定按钮"): "global lock or freeze is
     // engaged", derived locally inside [CanvasPanel]
@@ -2126,13 +2143,14 @@ private fun CanvasPanel(
     // deriving it here keeps the signature of
     // [CanvasPanel] short.
     val isLockEngaged = state.globalImageLock || state.lockCanvasFrozen
-    val minimapVisible = showMinimap && chromePolicy.showLayerPanel && !layerPanelExpanded &&
+    val minimapVisible = chromePolicy.showToolbars && showMinimap && chromePolicy.showLayerPanel && !layerPanelExpanded &&
         !state.settingsSheetOpen && !state.practiceConfigSheetOpen
     Box(
         modifier
             .fillMaxSize()
     ) {
         PockRefCanvas(
+            showHdControl = chromePolicy.showToolbars,
             state = state,
             modifier = Modifier.fillMaxSize(),
             onAction = onAction,
@@ -2310,16 +2328,18 @@ private fun CanvasPanel(
                 // selection left over from before
                 // the user locked can't keep
                 // resurfacing the sheet.
-                SelectionBottomSheet(
-                    state = state,
-                    onAction = onAction,
-                    reserveMinimapSpace = minimapVisible && !state.minimapCollapsed,
-                    gifPlaybackSources = gifPlaybackSources,
-                    gifPlaybackStates = gifPlaybackStates,
-                    selectedGifPlaybackImageId = selectedGifPlaybackImageId,
-                    colorPanelBounds = colorPanelBounds,
-                    colorPanelAboveHover = colorPanelAboveHover,
-                )
+                CanvasTools(chromePolicy.showToolbars) {
+                    SelectionBottomSheet(
+                        state = state,
+                        onAction = onAction,
+                        reserveMinimapSpace = minimapVisible && !state.minimapCollapsed,
+                        gifPlaybackSources = gifPlaybackSources,
+                        gifPlaybackStates = gifPlaybackStates,
+                        selectedGifPlaybackImageId = selectedGifPlaybackImageId,
+                        colorPanelBounds = colorPanelBounds,
+                        colorPanelAboveHover = colorPanelAboveHover,
+                    )
+                }
                 // V_NOW (2026-06-08 速写练习 commit 3):
                 // full-screen practice view. Renders only
                 // when [state.practiceState] is non-null
@@ -2451,7 +2471,7 @@ private fun CanvasPanel(
                 // select mode — irrelevant during the
                 // practice session (the user is staring
                 // at an image, not selecting).
-                if (chromePolicy.showSelectionMode &&
+                if (chromePolicy.showToolbars && chromePolicy.showSelectionMode &&
                     // V_NOW (2026-06-10, "使用 sheet
                     // 时取消 chip 显示"): the top-
                     // centre mode chip and the
@@ -2477,7 +2497,7 @@ private fun CanvasPanel(
   )
  }
             }
-            if (chromePolicy.showLayerPanel) {
+            if (chromePolicy.showToolbars && chromePolicy.showLayerPanel) {
                 // V_NOW: wrap in BoxWithConstraints so the
                 // drag-clamping math below can read the
                 // parent size (the call site itself is outside
@@ -6004,6 +6024,7 @@ private fun decodeSampledBitmap(
 
 @Composable
 private fun PockRefCanvas(
+    showHdControl: Boolean,
     state: PockRefUiState,
     modifier: Modifier = Modifier,
     onAction: (PockRefAction) -> Unit,
@@ -6613,10 +6634,12 @@ private fun PockRefCanvas(
     val controlHeightPx = with(controlDensity) { Dimens.MinTouchTarget.toPx() }
     val controlInsetPx = with(controlDensity) { 8.dp.toPx() }
     val selectedImagesForHd = remember(
+        showHdControl,
         state.images,
         state.selectedImageIds,
         state.selectedImageId,
     ) {
+        if (!showHdControl) return@remember emptyList()
         val selectedIds = state.selectedImageIds.ifEmpty {
             state.selectedImageId?.let(::setOf).orEmpty()
         }

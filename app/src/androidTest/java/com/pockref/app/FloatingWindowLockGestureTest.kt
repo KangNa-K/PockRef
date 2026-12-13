@@ -223,15 +223,57 @@ class FloatingWindowLockGestureTest {
         assertEquals(fixture.origin.y.roundToInt(), fixture.preferences.getInt("y", -1))
     }
 
-    private fun withLockedOverlay(grouped: Boolean = false, block: (Fixture) -> Unit) {
+    @Test
+    fun minimalModePreservesSelectionAndCanBeRestoredWithoutKeyboard() {
+        withLockedOverlay(widthDp = 180) { fixture ->
+            val vm = fixture.viewModel
+            val selected = setOf(fixture.image.id)
+            fun shortcut(id: String) = instrumentation.runOnMainSync {
+                assertEquals(null, KeyWeaveWindow.execute(KeyWeaveWindow.session, id))
+            }
+            shortcut("canvas.lock")
+            shortcut("selection.all")
+            assertEquals(selected, vm.uiState.value.selectedImageIds)
+            val before = vm.uiState.value
+            shortcut("window.toggle_minimal")
+            assertTrue(fixture.preferences.getBoolean("minimal_mode", false))
+            instrumentation.uiAutomation.waitForIdle(300, 4000)
+            assertEquals(selected, vm.uiState.value.selectedImageIds)
+            assertEquals(before.canvasScale, vm.uiState.value.canvasScale)
+            assertEquals(before.canvasOffset, vm.uiState.value.canvasOffset)
+            shortcut("image.flipH")
+            assertTrue(vm.uiState.value.images.single().flipX)
+            shortcut("edit.undo")
+            shortcut("image.crop")
+            assertEquals(fixture.image.id, vm.uiState.value.cropImageId)
+            shortcut("selection.deselect")
+            shortcut("image.markup")
+            assertTrue(vm.uiState.value.markupModeActive)
+            instrumentation.runOnMainSync { vm.onAction(PockRefAction.CancelMarkupSession) }
+            gesture(fixture.origin + Offset(fixture.width / 2f, fixture.dp(20)), Offset.Zero)
+            instrumentation.uiAutomation.waitForIdle(350, 4000)
+            gesture(fixture.origin + Offset(fixture.dp(69), fixture.dp(69)), Offset.Zero)
+            waitUntil("minimized") { KeyWeaveWindow.session == 0 }
+            gesture(Offset(fixture.dp(52), fixture.dp(108)), Offset.Zero)
+            waitUntil("reopened") { KeyWeaveWindow.session != 0 }
+            instrumentation.uiAutomation.waitForIdle(300, 4000)
+            gesture(fixture.origin + Offset(fixture.width / 2f, fixture.dp(20)), Offset.Zero)
+            instrumentation.uiAutomation.waitForIdle(350, 4000)
+            gesture(fixture.origin + Offset(fixture.dp(27), fixture.dp(69)), Offset.Zero)
+            waitUntil("restored from handle") { !fixture.preferences.getBoolean("minimal_mode", true) }
+        }
+    }
+
+    private fun withLockedOverlay(grouped: Boolean = false, widthDp: Int = 236, block: (Fixture) -> Unit) {
         val context = instrumentation.targetContext
         val prefs = context.getSharedPreferences("pockref_floating_window", Context.MODE_PRIVATE)
-        val geometryKeys = listOf("x", "y", "width", "height")
+        val geometryKeys = listOf("x", "y", "width", "height", "bubble_x", "bubble_y")
+        val savedMinimalMode = prefs.all["minimal_mode"] as? Boolean
         val savedGeometry = geometryKeys.associateWith { key -> prefs.all[key] as? Int }
         val density = context.resources.displayMetrics.density
         fun dp(value: Int) = (value * density).roundToInt()
         val origin = Offset(dp(24).toFloat(), maxOf(dp(80), statusBarHeight(context) + dp(16)).toFloat())
-        val width = dp(236)
+        val width = dp(widthDp)
         val height = dp(280)
         val image = SceneImage(
             name = "Reference",
@@ -242,6 +284,9 @@ class FloatingWindowLockGestureTest {
             displaySize = Size2D(dp(96).toFloat(), dp(128).toFloat()),
         )
         prefs.edit {
+            putInt("bubble_x", dp(24))
+            putInt("bubble_y", dp(80))
+            putBoolean("minimal_mode", false)
             putInt("x", origin.x.roundToInt())
             putInt("y", origin.y.roundToInt())
             putInt("width", width)
@@ -265,14 +310,12 @@ class FloatingWindowLockGestureTest {
                         gestureToggles = state.gestureToggles + (GestureId.SINGLE_FINGER_PAN to true),
                     )
                 }
-                instrumentation.uiAutomation.waitForIdle(250, 4000)
+                instrumentation.uiAutomation.waitForIdle(600, 4000)
                 scenario.onActivity { activity ->
                     FloatingWindowService.launch(activity, viewModel, SpenMode.PRESS_AND_HOLD) {}
+                    assertTrue(activity.moveTaskToBack(true))
                 }
                 waitUntil("overlay attached") { KeyWeaveWindow.session != 0 }
-                assertTrue(instrumentation.uiAutomation.performGlobalAction(
-                    android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME,
-                ))
                 waitUntil("floating canvas laid out") {
                     viewModel.uiState.value.canvasViewportSize == Size2D(width.toFloat(), height.toFloat())
                 }
@@ -282,6 +325,7 @@ class FloatingWindowLockGestureTest {
                 context.stopService(service)
                 instrumentation.waitForIdleSync()
                 prefs.edit {
+                    if (savedMinimalMode == null) remove("minimal_mode") else putBoolean("minimal_mode", savedMinimalMode)
                     savedGeometry.forEach { (key, value) ->
                         if (value == null) remove(key) else putInt(key, value)
                     }

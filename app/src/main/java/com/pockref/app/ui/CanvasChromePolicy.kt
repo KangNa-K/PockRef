@@ -5,6 +5,7 @@ import com.pockref.app.model.isCanvasOpen
 
 /** Centralizes the mutually-exclusive visibility rules for canvas chrome. */
 internal data class CanvasChromePolicy(
+    val showToolbars: Boolean,
     val showTopToolbar: Boolean,
     val showGlobalLock: Boolean,
     val showActionPanel: Boolean,
@@ -13,7 +14,7 @@ internal data class CanvasChromePolicy(
     val showSelectionMode: Boolean,
 ) {
     companion object {
-        fun resolve(state: PockRefUiState): CanvasChromePolicy {
+        fun resolve(state: PockRefUiState, minimalMode: Boolean = false): CanvasChromePolicy {
             val canvasOpen = state.isCanvasOpen
             val practiceInactive = state.practiceState == null
             val lockEngaged = state.globalImageLock || state.lockCanvasFrozen
@@ -21,6 +22,7 @@ internal data class CanvasChromePolicy(
             val markupInactive = !state.markupModeActive
 
             return CanvasChromePolicy(
+                showToolbars = !minimalMode,
                 showTopToolbar = canvasOpen && practiceInactive && markupInactive &&
                     (!lockEngaged || state.blankCanvasOpen),
                 showGlobalLock = practiceInactive && markupInactive &&
