@@ -35,7 +35,7 @@ internal fun Modifier.studioAction(
         when {
             !enabled -> 0f
             pressed -> 0.16f
-            active -> 0.1f
+            active -> 0.12f
             hovered -> 0.07f
             else -> 0f
         },
@@ -44,7 +44,7 @@ internal fun Modifier.studioAction(
     val accent = MaterialTheme.colorScheme.primary
     return hoverable(interaction, enabled)
         .drawBehind {
-            val inset = 4.dp.toPx()
+            val inset = 3.dp.toPx()
             if (overlay.value > 0f) drawRoundRect(
                 accent.copy(alpha = overlay.value), Offset(inset, inset),
                 Size(size.width - 2 * inset, size.height - 2 * inset),

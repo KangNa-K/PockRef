@@ -30,49 +30,9 @@ object Dimens {
     /** All floating elements get exactly this from the nearest edge. */
     val EdgeInset = 16.dp
 
-    /**
-     * Larger inset (24dp, 3× the 8dp grid) reserved for the three
-     * primary corner chrome elements: the top-left top toolbar, the
-     * bottom-left minimap, and the bottom-right action panel. These
-     * three share this value so their corner-anchored edges line up
-     * (top toolbar left = minimap left; minimap bottom = action
-     * panel bottom). The other bottom element — the bottom-center
-     * selection-status pill — stays on [EdgeInset] because it isn't
-     * a corner element and isn't in the "three buttons" group.
-     */
-    val CornerInset = 24.dp
-
-    /**
-     * The vertical (and square) size of the top toolbar's chrome
-     * Surface. V_NOW (2026-06-10 user spec "顶栏和全局锁定按钮
-     * 高度不统一，修复一下，让顶栏的高度和全局锁定按钮高度一致"):
-     * bumped from 44dp to 48dp to match
-     * [BottomPanelChromeSize] (which is what the
-     * [com.pockref.app.ui.PureRefApp.GlobalLockButton] uses).
-     * The 4dp gap was a "visual density" optimization that
-     * pre-dated the global-lock button being extracted to its
-     * own chrome element; now that both elements are corner-
-     * anchored top-end (lock at TopEnd, toolbar at TopStart)
-     * and read as a single "top chrome row" at a glance, the
-     * heights should match. 48dp = M3 minimum touch target
-     * ([MinTouchTarget]).
-     */
-    val TopToolbarHeight = 48.dp
-
-    /**
-     * Square size of every bottom-right panel cell — the auto-
-     * layout FAB plus the 4 expandable ListItems. Pinned to M3's
-     * minimum touch target (48dp, [MinTouchTarget]) so every tap
-     * target is finger-friendly, while still reading as "5 identical
-     * squares stacked vertically" (just slightly larger than the
-     * pre-P0-fix 44dp).
-     *
-     * Also used by the collapsed minimap's bar height + default
-     * position offset so the bar's bottom edge stays flush with
-     * the bottom-right panel's top edge regardless of which one
-     * gets resized in the future.
-     */
-    val BottomPanelChromeSize = 48.dp
+    val CornerInset = 20.dp
+    val TopToolbarHeight = 56.dp
+    val BottomPanelChromeSize = 56.dp
 
     /**
      * M3 minimum interactive component size. Mirrors
@@ -86,10 +46,13 @@ object Dimens {
     val MinTouchTarget = 48.dp
 
     /** Corner radius for every chrome surface (toolbar, minimap, FAB). M3 medium shape. */
-    val ChromeCornerRadius = 14.dp
-    val PanelCornerRadius = 20.dp
-    val ButtonCornerRadius = 10.dp
-    val ToolbarIcon = 22.dp
+    val ChromeCornerRadius = 18.dp
+    val PanelCornerRadius = 18.dp
+    val ButtonCornerRadius = 12.dp
+    val CanvasSidePanelWidth = 336.dp
+    val ChromeGroupGap = 4.dp
+    val ChromeSectionGap = 8.dp
+    val ToolbarIcon = 24.dp
     val GridGap = 16.dp
     val TabletCoverMin = 176.dp
     val CompactCoverMin = 136.dp

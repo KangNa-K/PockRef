@@ -26,7 +26,7 @@ internal object StudioMotion {
     val EaseOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 }
 
-internal val SelectionBlue = Color(0xFF6AD6FF)
+internal val SelectionBlue = Color(0xFF405FC4)
 internal val SelectionEdge = Color(0xAA123446)
 
 private val LightAccent = Color(0xFF4757D6)

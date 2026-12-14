@@ -196,6 +196,7 @@ private data class MinimapColors(
     // reports the gesture.
     onLongPress: () -> Unit = {},
     onLongPressEnd: () -> Unit = {},
+    maxPanelSide: Dp = MINIMAP_PANEL_MAX_DP,
   ) {
      // V_NOW (智能收缩 / 让位给 pill): when [isCollapsed] is
      // true the minimap renders as a 24dp clickable "navigate"
@@ -252,7 +253,7 @@ private data class MinimapColors(
         val bbox = computeSceneBboxForMinimap(state.images)
         val aspect = (bbox.width / bbox.height)
             .coerceIn(MINIMAP_MIN_ASPECT, MINIMAP_MAX_ASPECT)
-        val maxSide = MINIMAP_PANEL_MAX_DP.value
+        val maxSide = maxPanelSide.value
             .coerceIn(MINIMAP_PANEL_MIN_DP.value, MINIMAP_PANEL_MAX_DP.value)
         val minSide = MINIMAP_PANEL_MIN_DP.value
         val longSide: Float
@@ -1287,6 +1288,7 @@ private val minimapTouchConfig = MinimapTouchConfig()
  */
 @Composable
 internal fun CollapsedMinimapIcon(
+    embedded: Boolean = false,
     spenHoverZoomEnabled: Boolean,
     edge: com.pockref.app.model.MinimapDockEdge,
     onExpand: () -> Unit,
@@ -1494,6 +1496,10 @@ internal fun CollapsedMinimapIcon(
     ) {
         androidx.compose.runtime.LaunchedEffect(isHovered) {
             if (isHovered) onExpand()
+        }
+        if (embedded) {
+            Icon(Icons.Outlined.Map, null, Modifier.align(Alignment.Center).size(24.dp))
+            return@Box
         }
         if (edge == com.pockref.app.model.MinimapDockEdge.NONE || edge == com.pockref.app.model.MinimapDockEdge.LEFT) {
             val shape = RoundedCornerShape(Dimens.ChromeCornerRadius)

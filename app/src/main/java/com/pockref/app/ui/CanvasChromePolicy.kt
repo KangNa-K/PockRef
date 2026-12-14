@@ -34,7 +34,7 @@ internal data class CanvasChromePolicy(
                 showSelectionPanel = state.practiceState != null ||
                     (state.selectedImageIds.isNotEmpty() && !lockEngaged && markupInactive),
                 showSelectionMode = practiceInactive && !lockEngaged && markupInactive &&
-                    state.selectedImageIds.isEmpty(),
+                    cropInactive && (state.selectedImageIds.isEmpty() || state.boxSelectRect != null),
             )
         }
     }

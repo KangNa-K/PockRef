@@ -850,6 +850,7 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
         when (action) {
             PockRefAction.ResetView -> batchController.resetView()
             PockRefAction.FitToScreen -> batchController.fitToScreen()
+            PockRefAction.FitSelectionToScreen -> batchController.fitSelectionToScreen()
             PockRefAction.SelectAllImages -> _uiState.update { it.selectAllCanvasImages() }
             PockRefAction.FocusSelection -> batchController.focusSelection()
             is PockRefAction.FocusAdjacent -> {

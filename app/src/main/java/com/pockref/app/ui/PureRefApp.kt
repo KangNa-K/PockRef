@@ -2,6 +2,7 @@
 
 package com.pockref.app.ui
 
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.imePadding
 
@@ -146,6 +147,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomInMap
 import androidx.compose.material.icons.rounded.ZoomOut
@@ -352,6 +354,9 @@ import com.pockref.app.ui.theme.Dimens
 import com.pockref.app.model.CropAspect
 import com.pockref.app.model.CropRect
 import com.pockref.app.model.ColorSample
+import com.pockref.app.model.MinimapDisplayMode
+import com.pockref.app.model.MinimapDockEdge
+import com.pockref.app.model.MinimapSliderOrientation
 import com.pockref.app.model.PockRefUiState
 import com.pockref.app.model.SceneGroup
 import com.pockref.app.model.groupContaining
@@ -775,11 +780,6 @@ internal fun PockRefApp(
     val onImportFromClipboard: () -> Unit = {
         onAction(PockRefAction.ImportFromClipboard)
     }
-    // Inline scene-name editor state. Lifted out of [TopToolbar]
-    // so the tap-outside-cancel scrim below can read the same
-    // boolean and dismiss the editor when the user taps on the
-    // canvas.
-    var isEditingSceneName by remember { mutableStateOf(false) }
     // Back-press handling.
     //
     // V6: dismissed the recent-files menu (replaces the
@@ -858,10 +858,6 @@ internal fun PockRefApp(
             blankCanvasActive -> onAction(PockRefAction.CloseBlankCanvas)
             else -> onAction(PockRefAction.CloseScene)
         }
-    }
-    val dismissSceneNameEdit: () -> Unit = {
-        isEditingSceneName = false
-        // No save: tap-outside is a cancel, not a commit.
     }
     // Hover-magnifier progress animation. Lifted out of
     // [PockRefCanvas] (where it was originally computed)
@@ -1268,18 +1264,16 @@ internal fun PockRefApp(
     val chromePolicy = remember(state, minimalMode) { CanvasChromePolicy.resolve(state, minimalMode) }
     LaunchedEffect(minimalMode) {
         if (minimalMode) {
-            if (isEditingSceneName) dismissSceneNameEdit()
             if (state.importSourceMenuOpen) onAction(PockRefAction.SetImportSourceMenuOpen(false))
             if (state.settingsSheetOpen) onAction(PockRefAction.SetSettingsSheetOpen(false))
         }
     }
-    var topToolbarWidth by remember { mutableStateOf(224.dp) }
     var layerPanelExpanded by remember(state.isCanvasOpen, minimalMode) { mutableStateOf(false) }
     var showShortcuts by rememberSaveable { mutableStateOf(false) }
     if (showShortcuts) ShortcutDialog { showShortcuts = false }
     androidx.compose.runtime.SideEffect {
         registerShortcutHandler?.invoke { shortcut ->
-            if (isEditingSceneName || showShortcuts || !state.allowsShortcut(shortcut)) return@invoke false
+            if (state.renameDialogValue != null || showShortcuts || !state.allowsShortcut(shortcut)) return@invoke false
             when (shortcut) {
                 CanvasShortcut.HELP -> showShortcuts = true
                 CanvasShortcut.OPEN -> onOpenScene()
@@ -1294,7 +1288,6 @@ internal fun PockRefApp(
             onAction(PockRefAction.SetSettingsSheetOpen(false))
         }
     }
-    val chromeDensity = LocalDensity.current
     val boardFade = animateFloatAsState(
         if (state.isCanvasOpen) 0f else 1f,
         tween(if (state.isCanvasOpen) StudioMotion.Enter else 0, easing = StudioMotion.EaseOut),
@@ -1475,7 +1468,7 @@ internal fun PockRefApp(
                     }
                 },
         ) {
-            val actionPanelBottomInset = Dimens.CornerInset
+            val actionPanelBottomInset = Dimens.CornerInset + with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this).toDp() }
             CanvasPanel(
                 onOpenScene = onOpenScene,
                 chromePolicy = chromePolicy,
@@ -1529,29 +1522,6 @@ internal fun PockRefApp(
 
             val statusBarTopPx = WindowInsets.statusBars.getTop(LocalDensity.current)
             val statusBarTopDp = with(LocalDensity.current) { statusBarTopPx.toDp() }
-            // Tap-outside-cancel scrim for the inline scene-name
-            // editor. Drawn BEFORE [TopToolbar] below so the
-            // TopToolbar sibling renders on top in the Box z-order
-            // — otherwise the scrim would sit on top of the title
-            // and the user's long-press / tap would never reach the
-            // title (we hit this regression in commit bd17dba).
-            // Same effect is achieved by the scrim's
-            // [matchParentSize] + the toolbar's own content area;
-            // taps on the toolbar still go to the toolbar.
-            if (isEditingSceneName) {
-                val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .clickable(
-                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                            indication = null,
-                        ) {
-                            focusManager.clearFocus()
-                            dismissSceneNameEdit()
-                        },
-                )
-            }
             // V_NOW (2026-06-10 unified popup parity):
             // tap-outside scrim for the import popup.
             // The popup is an inline
@@ -1584,23 +1554,31 @@ internal fun PockRefApp(
             // visible FAB tap dismisses the popup without running layout.
             // A newly-created blank canvas is still an open canvas and should
             // keep the bottom-right auto-layout/action panel available.
-            CanvasTools(chromePolicy.showToolbars) {
-                if (chromePolicy.showActionPanel) {
-                    BottomRightActionPanel(
-                        settingsOpen = state.settingsSheetOpen,
-                        layersOpen = layerPanelExpanded,
-                        showLayerButton = chromePolicy.showLayerPanel,
-                        onOpenLayers = { layerPanelExpanded = !layerPanelExpanded },
-                        bottomInset = actionPanelBottomInset,
+            CanvasTools(chromePolicy.showToolbars && (chromePolicy.showTopToolbar || chromePolicy.showActionPanel)) {
+                if (chromePolicy.showActionPanel || (state.globalImageLock && !chromePolicy.showTopToolbar)) {
+                    CanvasActionRail(
                         onAction = { action ->
                             if (state.importSourceMenuOpen) {
                                 onAction(PockRefAction.SetImportSourceMenuOpen(false))
                             }
-                            if (isEditingSceneName) dismissSceneNameEdit()
+                            if (action is PockRefAction.SetSettingsSheetOpen) layerPanelExpanded = false
                             onAction(action)
                         },
                         onSaveScene = onSaveScene,
-                        onExportCanvas = { onAction(PockRefAction.ExportCanvas) },
+                        onGallery = {
+                            onAction(PockRefAction.SetImportSourceMenuOpen(false))
+                            galleryOpen = true
+                        },
+                        galleryOpen = galleryOpen,
+                        settingsOpen = state.settingsSheetOpen,
+                        layersOpen = layerPanelExpanded,
+                        showLayerButton = chromePolicy.showLayerPanel,
+                        onOpenLayers = {
+                            if (state.settingsSheetOpen) onAction(PockRefAction.SetSettingsSheetOpen(false))
+                            layerPanelExpanded = !layerPanelExpanded
+                        },
+                        statusBarTop = statusBarTopDp,
+                        hasMarkup = state.markupStrokes.any { it.isRenderable } || state.markupTexts.any { it.text.isNotBlank() },
                     )
                 }
                 //
@@ -1636,40 +1614,13 @@ internal fun PockRefApp(
                 // A temporary blank canvas has no lockable scene content, so its
                 // add/open toolbar must remain reachable even if lock mode was
                 // persisted from the previous scene.
-                if (chromePolicy.showTopToolbar) {
+                if (chromePolicy.showTopToolbar || state.globalImageLock) {
                     TopToolbar(
-                    onWidthChanged = { topToolbarWidth = with(chromeDensity) { it.toDp() } },
                     state = state,
-                    // V_NOW: any click on the top toolbar
-                    // collapses the right-bottom action panel
-                    // (the panel's "you're done here" signal).
-                    // Wrapping at the call site (rather than in
-                    // every TopToolbar button handler) keeps the
-                    // chrome-mutex contract local to the parent:
-                    // the toolbar itself stays oblivious. The
-                    // panel's own items (Import, Save, etc.) are
-                    // NOT wrapped, so clicking inside the panel
-                    // doesn't dismiss itself. The
-                    // SelectionFloatingToolbar's click handlers
-                    // are also unwrapped, since by the time the
-                    // selection toolbar is up the right-bottom
-                    // panel is already collapsed.
                     onAction = { action ->
                         onAction(action)
                         onAction(PockRefAction.DismissBottomRightPanel)
                     },
-                    // V_NOW (2026-06-10 unified popup parity):
-                    // import popup state hoisted to [PockRefApp]
-                    // pattern. Drives (a) the parent scrim
-                    // tap-outside dismiss and (b) the
-                    // [ToolbarIconButton.active] highlight on
-                    // the import button itself. State is sourced
-                    // from [PockRefUiState.importSourceMenuOpen]
-                    // (added when the import-source menu was
-                    // first introduced) so the visibility
-                    // survives recomposition and could be
-                    // driven by another chrome element in the
-                    // future if needed.
                     importSourceMenuOpen = state.importSourceMenuOpen,
                     onImportSourceMenuOpenChange = {
                         onAction(PockRefAction.SetImportSourceMenuOpen(it))
@@ -1678,6 +1629,11 @@ internal fun PockRefApp(
                     onPickClipboard = onImportFromClipboard,
                     onPickFiles = onImport,
                     onOpenScene = onOpenScene,
+                    onSaveScene = onSaveScene,
+                    onExportCanvas = {
+                        pendingSelectedCanvasImageIds = emptyList()
+                        onAction(PockRefAction.ExportCanvas)
+                    },
                     onEnterFloatingWindow = onEnterFloatingWindow,
                     showFloatingWindowButton = showFloatingWindowButton,
                     onTakePhoto = {
@@ -1722,28 +1678,8 @@ internal fun PockRefApp(
                             )
                         }
                     },
-                    // V_NOW: parent container's max width, captured by
-                    // the [BoxWithConstraints] wrapper at the call site
-                    // (was [Box] before). The toolbar uses this to cap
-                    // its own width so the right edge can never sit
-                    // closer than [Dimens.CornerInset] (24dp) from the
-                    // window's right edge — even if the title + actions
-                    // would otherwise force the toolbar surface to grow
-                    // past the safe area or wrap to a second line. The
-                    // three corner-chrome elements (top toolbar,
-                    // bottom-left minimap, bottom-right action panel)
-                    // all share the 24dp CornerInset token so their
-                    // adjacent edges line up regardless of content size.
                     parentMaxWidth = this@BoxWithConstraints.maxWidth -
                         if (chromePolicy.showGlobalLock) Dimens.BottomPanelChromeSize + 8.dp else 0.dp,
-                    // V_NOW: bumped from [Dimens.EdgeInset] (16dp) to
-                    // [Dimens.CornerInset] (24dp) for both top + start
-                    // — the three corner chrome elements now share the
-                    // 24dp value so the toolbar's top + left sit on the
-                    // same grid as the minimap's left + bottom and the
-                    // bottom-right action panel's right + bottom. The
-                    // right edge is enforced by the [widthIn] cap inside
-                    // [TopToolbar] using [parentMaxWidth].
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(
@@ -2055,7 +1991,7 @@ private fun CanvasTools(visible: Boolean, content: @Composable BoxScope.() -> Un
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(150)),
-        exit = fadeOut(tween(150)),
+        exit = fadeOut(tween(200)),
     ) {
         Box(Modifier.fillMaxSize(), content = content)
     }
@@ -2278,40 +2214,23 @@ private fun CanvasPanel(
                             ?: imageLazyLoader?.readImageBytes(off, len)
                     },
                 )
-            } else if (
-                chromePolicy.showSelectionPanel
-            ) {
-                // V_NOW (P2-C1): M3 ModalBottomSheet
-                // replaces the legacy
-                // SelectionFloatingToolbar. Visibility
-                // is derived from
-                // [state.selectedImageIds.size] — the
-                // sheet raises whenever the user has any
-                // selection and is dismissed via the
-                // close ✕, drag handle, or scrim tap.
-                // See the SelectionBottomSheet KDoc
-                // for the full design contract.
-                // V_NOW (2026-06-10, "全局锁定/冻结模式只
-                // 显示全局锁定按钮"): also gate on
-                // [!isLockEngaged] so the selection
-                // sheet can't appear while the canvas
-                // is in read-only lock / freeze mode
-                // (the chrome is supposed to be
-                // invisible at that point). The
-                // reducer has its own guard
-                // ([PureRefViewModel.setLocked] /
-                // [PureRefViewModel.beginSceneGesture])
-                // that prevents new gestures from
-                // starting, but this gate is a UI-
-                // level safety so an existing
-                // selection left over from before
-                // the user locked can't keep
-                // resurfacing the sheet.
-                CanvasTools(chromePolicy.showToolbars) {
+            } else {
+                val visible = chromePolicy.showToolbars && chromePolicy.showSelectionPanel &&
+                    state.practiceState == null
+                val travel = with(LocalDensity.current) { 8.dp.roundToPx() }
+                AnimatedVisibility(
+                    visible = visible,
+                    enter = fadeIn(tween(180)) + androidx.compose.animation.slideInVertically(tween(180)) { travel },
+                    exit = fadeOut(tween(140)) + androidx.compose.animation.slideOutVertically(tween(140)) { travel },
+                ) {
+                    // The reducer clears the selection immediately. Retain its contents only during exit.
+                    val lastSelection = remember { mutableStateOf(state, referentialEqualityPolicy()) }
+                    if (visible) SideEffect { lastSelection.value = state }
                     SelectionBottomSheet(
-                        state = state,
+                        state = if (visible) state else lastSelection.value,
                         onAction = onAction,
-                        reserveMinimapSpace = minimapVisible && !state.minimapCollapsed,
+                        reserveMinimapSpace = minimapVisible,
+                        layerPanelExpanded = layerPanelExpanded,
                         gifPlaybackSources = gifPlaybackSources,
                         gifPlaybackStates = gifPlaybackStates,
                         selectedGifPlaybackImageId = selectedGifPlaybackImageId,
@@ -2319,6 +2238,8 @@ private fun CanvasPanel(
                         colorPanelAboveHover = colorPanelAboveHover,
                     )
                 }
+            }
+            if (state.cropImageId == null && chromePolicy.showSelectionPanel) {
                 // V_NOW (2026-06-08 速写练习 commit 3):
                 // full-screen practice view. Renders only
                 // when [state.practiceState] is non-null
@@ -2429,52 +2350,14 @@ private fun CanvasPanel(
                         onAction(PockRefAction.DismissPracticeConfigSheet)
                     },
                 )
-                // V_NOW (R-04): subtle "multi-select mode is
-                // active" overlay above the canvas. Three
-                // states:
-                //   - SINGLE mode (default): no overlay
-                //   - MULTI mode: 3dp primary border + chip
-                //     "多选模式 · 点图片累加选中"
-                //   - BOX mode: same border + chip
-                //     "框选模式 · 拖动画出选区"
-                // Border is a draw-only modifier (no
-                // pointer-input impact) so canvas gestures
-                // keep working normally.
-                //
-                // V_NOW (2026-06-08 速写练习 focus-mode
-                // revision): gate on
-                // [state.practiceState == null] so the
-                // mode-border + mode-chip are not drawn
-                // during practice. The overlay's purpose
-                // is to confirm the user is in MULTI/BOX
-                // select mode — irrelevant during the
-                // practice session (the user is staring
-                // at an image, not selecting).
-                if (chromePolicy.showToolbars && chromePolicy.showSelectionMode &&
-                    // V_NOW (2026-06-10, "使用 sheet
-                    // 时取消 chip 显示"): the top-
-                    // centre mode chip and the
-                    // bottom-centre
-                    // [SelectionBottomSheet] carry
-                    // the same conceptual payload
-                    // (which mode the user is in),
-                    // so showing BOTH at once is
-                    // redundant. When the sheet is
-                    // up the chip auto-hides, and
-                    // when the sheet is dismissed
-                    // (no selection) the chip
-                    // returns. Same UI state
-                    // ([PockRefUiState.selectedImageIds]
-                    // is empty ↔ sheet hidden ↔
-                    // chip visible).
-                    state.selectedImageIds.isEmpty()) {
-  SelectionModeOverlay(
-  state = state,
-  modifier = Modifier.padding(
-  top = statusBarTopDp + Dimens.CornerInset +8.dp,
-  ),
-  )
- }
+            }
+            if (chromePolicy.showToolbars && chromePolicy.showSelectionMode &&
+                (state.multiSelectMode || state.boxSelectMode)
+            ) {
+                SelectionModeOverlay(
+                    state = state,
+                    modifier = Modifier.padding(top = statusBarTopDp + Dimens.CornerInset + Dimens.TopToolbarHeight + 8.dp),
+                )
             }
             if (chromePolicy.showToolbars && chromePolicy.showLayerPanel) {
                 // V_NOW: wrap in BoxWithConstraints so the
@@ -2486,12 +2369,12 @@ private fun CanvasPanel(
                 // need the size at composition time (before the
                 // pointerInput's coroutine starts) so the default
                 // position can be computed without an async wait.
-                BoxWithConstraints(modifier = Modifier
-                    .fillMaxSize(),
-                ) {
+                BoxWithConstraints(Modifier.fillMaxSize().navigationBarsPadding()) {
                     if (minimapVisible && maxWidth >= 320.dp && maxHeight >= 320.dp) {
-                        MinimapChrome(state, onAction, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+                        MinimapChrome(state, onAction, constraints.maxWidth.toFloat(), minimapReservedWidth(state, maxWidth, maxHeight))
                     }
+                }
+                Box(Modifier.fillMaxSize()) {
                     CanvasLayersChrome(
                         bottomInset = layerPanelBottomInset,
                         expandedOverride = layerPanelExpanded,
@@ -2593,65 +2476,149 @@ private fun TopToolbar(
     onPickClipboard: () -> Unit,
     onPickFiles: () -> Unit,
     onOpenScene: () -> Unit,
+    onSaveScene: () -> Unit,
+    onExportCanvas: () -> Unit,
     onEnterFloatingWindow: () -> Unit,
     showFloatingWindowButton: Boolean,
     onTakePhoto: () -> Unit,
     modifier: Modifier = Modifier,
     parentMaxWidth: Dp = Dp.Infinity,
-    onWidthChanged: (Int) -> Unit = {},
 ) {
-    val toolbarModifier = if (parentMaxWidth != Dp.Infinity) {
-        modifier.widthIn(
-            max = (parentMaxWidth - Dimens.CornerInset * 2).coerceAtLeast(Dimens.MinTouchTarget),
-        )
-    } else {
-        modifier
+    val available = (parentMaxWidth - Dimens.CornerInset * 2).coerceAtLeast(48.dp)
+    val title = state.sceneName.ifBlank { "未命名画布" }
+    var menuOpen by remember(state.sceneName) { mutableStateOf(false) }
+    val minTitle = with(LocalDensity.current) { 45.sp.toDp() } + 32.dp
+    val divider = 13.dp
+    val baseWidth = 8.dp + Dimens.MinTouchTarget * 2 + divider
+    val historyWidth = Dimens.MinTouchTarget * 2 + divider
+    val floatingWidth = Dimens.MinTouchTarget + divider
+    val showHistory = available >= baseWidth + minTitle + historyWidth
+    val showFloating = showFloatingWindowButton && available >= baseWidth + minTitle + historyWidth + floatingWidth
+    val fixedWidth = baseWidth + (if (showHistory) historyWidth else 0.dp) +
+        (if (showFloating) floatingWidth else 0.dp)
+    val titleWidth = (available - fixedWidth).coerceIn(48.dp, 240.dp)
+
+    fun dismissImport() {
+        if (importSourceMenuOpen) onImportSourceMenuOpenChange(false)
     }
 
-    GlassSurface(
-        modifier = toolbarModifier
-            .onSizeChanged { onWidthChanged(it.width) }
+    CanvasToolSurface(
+        modifier = modifier.widthIn(max = available)
             .testTag("canvas-top-toolbar"),
-        shape = RoundedCornerShape(Dimens.ChromeCornerRadius),
-        tonalElevation = 0.dp,
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-        ),
     ) {
         Column {
             Row(
-                modifier = Modifier
-                    .height(Dimens.TopToolbarHeight)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 4.dp),
+                modifier = Modifier.height(56.dp).horizontalScroll(rememberScrollState()).padding(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ToolbarIconButton(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "关闭",
+                CanvasToolButton(
+                    icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                    label = "关闭画布",
                     enabled = state.isCanvasOpen,
-                    onClick = { onAction(PockRefAction.CloseScene) },
-                )
-                ToolbarIconButton(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "导入图像",
-                    active = importSourceMenuOpen,
                     onClick = {
-                        onImportSourceMenuOpenChange(!importSourceMenuOpen)
+                        dismissImport()
+                        onAction(PockRefAction.CloseScene)
                     },
                 )
-                HighFreqActions(
-                    canUndo = state.canUndo,
-                    canRedo = state.canRedo,
-                    onAction = onAction,
+                Box {
+                    Row(
+                        modifier = Modifier.widthIn(min = 48.dp, max = titleWidth).height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (menuOpen) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                            .clickable {
+                                dismissImport()
+                                menuOpen = true
+                            }
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = title,
+                            modifier = Modifier.weight(1f, fill = false),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(Icons.Rounded.ExpandMore, "文档菜单", Modifier.size(20.dp))
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                        offset = DpOffset(0.dp, 10.dp),
+                        modifier = Modifier.width(232.dp),
+                    ) {
+                        Text(
+                            text = title,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        HorizontalDivider()
+                        @Composable
+                        fun item(label: String, icon: ImageVector, enabled: Boolean = true, action: () -> Unit) {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(label) },
+                                leadingIcon = { Icon(icon, null) },
+                                enabled = enabled,
+                                onClick = {
+                                    menuOpen = false
+                                    action()
+                                },
+                            )
+                        }
+                        item("重命名", Icons.Rounded.Edit) { onAction(PockRefAction.BeginRenameScene) }
+                        item("保存画布", Icons.Outlined.Save, action = onSaveScene)
+                        item("打开文件", Icons.Rounded.FileOpen, action = onOpenScene)
+                        item("导出画布", CanvasToolIcons.Export, action = onExportCanvas)
+                        if (!showHistory) {
+                            HorizontalDivider()
+                            item("撤销", Icons.AutoMirrored.Rounded.Undo, state.canUndo) { onAction(PockRefAction.Undo) }
+                            item("重做", Icons.AutoMirrored.Rounded.Redo, state.canRedo) { onAction(PockRefAction.Redo) }
+                        }
+                        if (showFloatingWindowButton && !showFloating) {
+                            item("悬浮窗", CanvasToolIcons.Floating, action = onEnterFloatingWindow)
+                        }
+                        HorizontalDivider()
+                        item("关闭画布", Icons.Rounded.Close, state.isCanvasOpen) { onAction(PockRefAction.CloseScene) }
+                    }
+                }
+                CanvasToolDivider()
+                CanvasToolButton(
+                    icon = CanvasToolIcons.Import,
+                    label = "导入图像",
+                    active = true,
+                    onClick = { onImportSourceMenuOpenChange(!importSourceMenuOpen) },
                 )
-                if (showFloatingWindowButton) {
-                    ToolbarIconButton(
-                        imageVector = Icons.Outlined.PictureInPictureAlt,
-                        contentDescription = "悬浮窗",
-                        onClick = onEnterFloatingWindow,
+                if (showHistory) {
+                    CanvasToolDivider()
+                    CanvasToolButton(
+                        icon = Icons.AutoMirrored.Rounded.Undo,
+                        label = "撤销",
+                        enabled = state.canUndo,
+                        onClick = {
+                            dismissImport()
+                            onAction(PockRefAction.Undo)
+                        },
+                    )
+                    CanvasToolButton(
+                        icon = Icons.AutoMirrored.Rounded.Redo,
+                        label = "重做",
+                        enabled = state.canRedo,
+                        onClick = {
+                            dismissImport()
+                            onAction(PockRefAction.Redo)
+                        },
+                    )
+                }
+                if (showFloating) {
+                    CanvasToolDivider()
+                    CanvasToolButton(
+                        icon = CanvasToolIcons.Floating,
+                        label = "悬浮窗",
+                        onClick = {
+                            dismissImport()
+                            onEnterFloatingWindow()
+                        },
                     )
                 }
             }
@@ -2666,9 +2633,7 @@ private fun TopToolbar(
                 ),
             ) {
                 Column(
-                    modifier = Modifier.width(
-                        Dimens.MinTouchTarget * (if (showFloatingWindowButton) 5 else 4) + 8.dp,
-                    ),
+                    modifier = Modifier.width(248.dp).verticalScroll(rememberScrollState()),
                 ) {
                     ImportSourceMenuItem(
                         icon = Icons.Rounded.PhotoLibrary,
@@ -2692,13 +2657,6 @@ private fun TopToolbar(
                         onPickFiles()
                     }
                     ImportSourceMenuItem(
-                        icon = Icons.Rounded.FileOpen,
-                        label = "打开文件",
-                    ) {
-                        onImportSourceMenuOpenChange(false)
-                        onOpenScene()
-                    }
-                    ImportSourceMenuItem(
                         icon = Icons.Rounded.PhotoCamera,
                         label = "拍照",
                     ) {
@@ -2720,21 +2678,32 @@ private fun ImportSourceMenuItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 44.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
-        )
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .background(
+                    MaterialTheme.colorScheme.surfaceVariant,
+                    RoundedCornerShape(Dimens.ButtonCornerRadius),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
@@ -2754,6 +2723,7 @@ internal fun SelectionBottomSheet(
     state: PockRefUiState,
     onAction: (PockRefAction) -> Unit,
     reserveMinimapSpace: Boolean = false,
+    layerPanelExpanded: Boolean = false,
     gifPlaybackSources: androidx.compose.runtime.snapshots.SnapshotStateMap<String, GifPlaybackSource>,
     gifPlaybackStates: androidx.compose.runtime.snapshots.SnapshotStateMap<String, GifPlaybackState>,
     selectedGifPlaybackImageId: String?,
@@ -2767,10 +2737,6 @@ internal fun SelectionBottomSheet(
     }
     val selectedCount = state.selectedImageIds.size
     if (selectedCount == 0 && state.editingGroupId == null) return
-    val reveal = remember { Animatable(0f) }
-    LaunchedEffect(reveal) {
-        reveal.animateTo(1f, tween(StudioMotion.Switch, easing = StudioMotion.EaseOut))
-    }
     val selectedGroups = state.selectedGroups
     val selectedGroup = state.selectedGroups.singleOrNull()
     val editingGroup = state.editingGroupId?.let { id -> state.groups.firstOrNull { it.id == id } }
@@ -2815,38 +2781,30 @@ internal fun SelectionBottomSheet(
     val selectedGifPlaybackState = selectedGifPlaybackImageId
         ?.let { gifPlaybackStates[it] ?: GifPlaybackState() }
 
-    val quickActions = listOf(
-        SheetActionSpec(Icons.Rounded.Flip, "翻转", allFlippedH) {
-            onAction(PockRefAction.FlipHorizontal)
-        },
-        SheetActionSpec(
-            if (allSelectedLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
-            if (allSelectedLocked) "解锁" else "锁定",
-            allSelectedLocked,
-        ) {
-            onAction(PockRefAction.ToggleLockSelected)
-        },
-        SheetActionSpec(Icons.Rounded.Contrast, "灰度", allGrayscale) {
-            onAction(PockRefAction.ConvertToGrayscale)
-        },
-        SheetActionSpec(Icons.Outlined.Delete, "删除", false, tint = MaterialTheme.colorScheme.error) {
-            onAction(PockRefAction.DeleteSelected)
-        },
-    )
+    val lockAction = SheetActionSpec(
+        icon = if (allSelectedLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+        label = if (allSelectedLocked) "解锁" else "锁定",
+        active = allSelectedLocked,
+    ) { onAction(PockRefAction.ToggleLockSelected) }
+    val grayscale = SheetActionSpec(Icons.Rounded.Contrast, "灰度", allGrayscale) {
+        onAction(PockRefAction.ConvertToGrayscale)
+    }
+    val flip = SheetActionSpec(CanvasToolIcons.Flip, "水平翻转", allFlippedH) {
+        onAction(PockRefAction.FlipHorizontal)
+    }
+    val deletion = SheetActionSpec(Icons.Outlined.Delete, "删除", false, tint = CanvasToolColors.danger) {
+        onAction(PockRefAction.DeleteSelected)
+    }
     // Batch align works in canvas world space, so the left/right icons must
     // not flip under RTL; keep the non-mirrored variants on purpose.
     @Suppress("DEPRECATION")
     val alignLeftIcon = Icons.Rounded.AlignHorizontalLeft
     @Suppress("DEPRECATION")
     val alignRightIcon = Icons.Rounded.AlignHorizontalRight
-    val row1 = if (state.multiSelectMode || state.boxSelectMode) {
+    val batch = state.multiSelectMode || state.boxSelectMode
+    val transforms = if (batch) {
         listOf(
-            SheetActionSpec(
-                icon = Icons.Rounded.Flip,
-                label = "水平翻转",
-                active = allFlippedH,
-                onClick = { onAction(PockRefAction.FlipHorizontal) },
-            ),
+            flip,
             SheetActionSpec(Icons.Rounded.VerticalAlignTop, "向上对齐", false) {
                 onAction(PockRefAction.BatchAlign(AlignMode.ALIGN_TOP))
             },
@@ -2862,13 +2820,11 @@ internal fun SelectionBottomSheet(
         )
     } else {
         listOf(
-            SheetActionSpec(Icons.Rounded.Flip, "水平翻转", allFlippedH) {
-                onAction(PockRefAction.FlipHorizontal)
-            },
+            flip,
             SheetActionSpec(Icons.Rounded.Crop, "裁切", false) {
                 onAction(PockRefAction.EnterCropMode)
             },
-            SheetActionSpec(Icons.AutoMirrored.Rounded.RotateRight, "右旋 90°", false) {
+            SheetActionSpec(CanvasToolIcons.Rotate, "右旋 90°", false) {
                 onAction(PockRefAction.RotateRight)
             },
             SheetActionSpec(Icons.Rounded.RestartAlt, "复原", false) {
@@ -2877,66 +2833,19 @@ internal fun SelectionBottomSheet(
 
         )
     }
-    val row2 = if (state.multiSelectMode || state.boxSelectMode) {
-        listOf(
-            SheetActionSpec(Icons.Rounded.ContentCopy, "复制", false) {
-                onAction(PockRefAction.DuplicateSelected)
-            },
-            SheetActionSpec(
-                icon = if (allSelectedLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
-                label = if (allSelectedLocked) "已锁定" else "锁定",
-                active = allSelectedLocked,
-            ) {
-                onAction(PockRefAction.ToggleLockSelected)
-            },
-            SheetActionSpec(Icons.Rounded.Contrast, "灰度", allGrayscale) {
-                onAction(PockRefAction.ConvertToGrayscale)
-            },
-            SheetActionSpec(Icons.Outlined.Timer, "速写练习", false) {
-                onAction(PockRefAction.OpenPracticeConfigSheet)
-            },
-            SheetActionSpec(Icons.Outlined.Image, "导出", false) {
-                onAction(PockRefAction.ExportSelected)
-            },
-            SheetActionSpec(Icons.Outlined.Delete, "删除", false, tint = MaterialTheme.colorScheme.error) {
-                onAction(PockRefAction.DeleteSelected)
-            },
-        )
+    val duplicate = SheetActionSpec(Icons.Rounded.ContentCopy, "复制", false) {
+        onAction(PockRefAction.DuplicateSelected)
+    }
+    val secondary = if (batch) {
+        SheetActionSpec(Icons.Outlined.Timer, "速写练习", false) {
+            onAction(PockRefAction.OpenPracticeConfigSheet)
+        }
     } else {
-        val currentSingleId = state.selectedImageId
-        listOf(
-            SheetActionSpec(Icons.Rounded.ContentCopy, "复制", false) {
-                onAction(PockRefAction.DuplicateSelected)
-            },
-            SheetActionSpec(
-                icon = if (allSelectedLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
-                label = if (allSelectedLocked) "已锁定" else "锁定",
-                active = allSelectedLocked,
-            ) {
-                onAction(PockRefAction.ToggleLockSelected)
-            },
-            SheetActionSpec(Icons.Rounded.Contrast, "灰度", allGrayscale) {
-                onAction(PockRefAction.ConvertToGrayscale)
-            },
-            SheetActionSpec(
-                icon = if (currentSingleId != null && state.coverImageId == currentSingleId) Icons.Rounded.Star else Icons.Outlined.StarBorder,
-                label = "设为封面",
-                active = currentSingleId != null &&
-                    state.coverImageId == currentSingleId,
-            ) {
-                val id = currentSingleId
-                if (id != null) {
-                    val next = if (state.coverImageId == id) null else id
-                    onAction(PockRefAction.SetAsCover(next))
-                }
-            },
-            SheetActionSpec(Icons.Outlined.Image, "导出", false) {
-                onAction(PockRefAction.ExportSelected)
-            },
-            SheetActionSpec(Icons.Outlined.Delete, "删除", false, tint = MaterialTheme.colorScheme.error) {
-                onAction(PockRefAction.DeleteSelected)
-            },
-        )
+        val id = state.selectedImageId
+        val isCover = id != null && state.coverImageId == id
+        SheetActionSpec(CanvasToolIcons.Cover, "设为封面", isCover) {
+            if (id != null) onAction(PockRefAction.SetAsCover(if (isCover) null else id))
+        }
     }
     val groupActions = buildList {
         if (!state.requiresGroupFlattening) {
@@ -2961,29 +2870,37 @@ internal fun SelectionBottomSheet(
                     onAction(PockRefAction.UngroupSelected)
                 })
             } else if (canCreateGroup) {
-                add(SheetActionSpec(Icons.Rounded.Add, "成组", false) { onAction(PockRefAction.CreateGroup) })
+                add(SheetActionSpec(CanvasToolIcons.Group, "成组", false) { onAction(PockRefAction.CreateGroup) })
             }
         }
     }
-    val exportAction = SheetActionSpec(Icons.Outlined.Image, "导出", false) { onAction(PockRefAction.ExportSelected) }
-    val fullActions = groupActions + when {
-        state.requiresGroupFlattening -> listOf(exportAction)
-        isLockedPanel -> quickActions + exportAction
-        else -> row1 + row2
-    }
+    val exportAction = SheetActionSpec(CanvasToolIcons.Export, "导出", false) { onAction(PockRefAction.ExportSelected) }
+    val actionGroups = when {
+        state.requiresGroupFlattening -> listOf(groupActions, listOf(exportAction))
+        isLockedPanel -> listOf(groupActions, listOf(flip, lockAction, grayscale), listOf(exportAction), listOf(deletion))
+        else -> listOf(
+            groupActions, transforms, listOf(duplicate, lockAction, grayscale),
+            listOf(secondary, exportAction), listOf(deletion),
+        )
+    }.filter { it.isNotEmpty() }
     val hasGifControls = selectedGifPlaybackImageId != null &&
         selectedGifPlaybackSource != null && selectedGifPlaybackState != null
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        // Center tablet controls with equal clearance for both corner panels.
-        val cornerClearance = Dimens.CornerInset + Dimens.BottomPanelChromeSize + 8.dp
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+        val mapWidth = if (reserveMinimapSpace) minimapReservedWidth(state, maxWidth, maxHeight) else 0.dp
+        val mapInset = if (mapWidth > 0.dp) mapWidth + 8.dp else 0.dp
+        val panelInset = if ((layerPanelExpanded || state.settingsSheetOpen) && maxWidth >= 680.dp) Dimens.CanvasSidePanelWidth + 72.dp else 0.dp
+        if ((layerPanelExpanded || state.settingsSheetOpen) && maxWidth < 680.dp) return@BoxWithConstraints
         val centerToolbar = maxWidth >= 600.dp
-        val startInset = when {
-            !centerToolbar -> Dimens.CornerInset
-            reserveMinimapSpace && maxHeight >= 320.dp -> Dimens.CornerInset + MINIMAP_PANEL_MAX_DP + 8.dp
-            else -> cornerClearance
+        val startInset = Dimens.CornerInset + mapInset
+        val segmentWidth = maxOf(48.dp, with(density) { 26.sp.toDp() } + 18.dp)
+        val inlineWidth = segmentWidth * 3 + 8.dp + 13.dp * actionGroups.size +
+            Dimens.MinTouchTarget * actionGroups.sumOf { it.size }
+        val endInset = Dimens.CornerInset + when {
+            panelInset > 0.dp -> panelInset
+            maxWidth >= 960.dp -> minOf(mapInset, (maxWidth - startInset - Dimens.CornerInset - inlineWidth).coerceAtLeast(0.dp))
+            else -> selectionRailInset(maxWidth, maxHeight)
         }
-        val endInset = if (maxWidth >= 960.dp) startInset else cornerClearance
         val availableToolbarWidth = (maxWidth - startInset - endInset).coerceAtLeast(0.dp)
         val posterizeWidth = 240.dp * LocalDensity.current.fontScale
         Column(
@@ -2996,10 +2913,6 @@ internal fun SelectionBottomSheet(
                     bottom = Dimens.CornerInset,
                 )
                 .widthIn(max = availableToolbarWidth)
-                .graphicsLayer {
-                    alpha = reveal.value
-                    translationY = (1f - reveal.value) * 6.dp.toPx()
-                }
                 .onSizeChanged { size ->
                     onChromeHeightChanged(with(density) { size.height.toDp() })
                 },
@@ -3037,60 +2950,14 @@ internal fun SelectionBottomSheet(
                     onClose = { onAction(PockRefAction.SetColorSample(null)) },
                 )
             }
-            SheetModeToggle(
-                singleSelected = !state.multiSelectMode,
-                boxSelectMode = state.boxSelectMode,
-                onSingle = {
-                    if (state.boxSelectMode) onAction(PockRefAction.ToggleBoxSelectMode)
-                    if (state.multiSelectMode) onAction(PockRefAction.ToggleMultiSelectMode)
-                },
-                onMulti = {
-                    if (state.boxSelectMode) onAction(PockRefAction.ToggleBoxSelectMode)
-                    if (!state.multiSelectMode) onAction(PockRefAction.ToggleMultiSelectMode)
-                },
-                onBox = { onAction(PockRefAction.ToggleBoxSelectMode) },
+            SelectionToolbar(
+                state = state,
+                onAction = onAction,
+                groups = actionGroups,
+                availableWidth = availableToolbarWidth,
+                segment = segmentWidth,
+                inlineWidth = inlineWidth,
             )
-            Column(
-                modifier = Modifier
-                    .align(if (centerToolbar) Alignment.CenterHorizontally else Alignment.Start)
-                    .testTag("selection-action-toolbar")
-                    .clip(RoundedCornerShape(Dimens.ChromeCornerRadius))
-                    .glassMaterial(RoundedCornerShape(Dimens.ChromeCornerRadius))
-                    .border(
-                        1.dp,
-                        MaterialTheme.colorScheme.outlineVariant,
-                        RoundedCornerShape(Dimens.ChromeCornerRadius),
-                    ),
-            ) {
-                Box {
-                    Row(
-                        modifier = Modifier
-                            .height(Dimens.BottomPanelChromeSize)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        fullActions.forEachIndexed { index, spec ->
-                            val startsGroup = index == groupActions.size ||
-                                (!isLockedPanel && index == groupActions.size + row1.size) ||
-                                spec.icon == Icons.Outlined.Image || spec.tint != null
-                            if (index > 0 && startsGroup) Spacer(Modifier.width(8.dp))
-                            SheetActionButton(
-                                icon = spec.icon,
-                                label = spec.label,
-                                active = spec.active,
-                                tint = spec.tint,
-                                showLabel = false,
-                                modifier = Modifier.size(Dimens.MinTouchTarget),
-                                onClick = spec.onClick,
-                                onLongClick = spec.onLongClick,
-                            )
-                        }
-
-                    }
-                }
-            }
         }
     }
     if (showRenameGroup && groupActionTarget != null) {
@@ -3291,37 +3158,6 @@ private fun GifFrameControlBar(
 }
 
 
-/**
- * V_NOW (A+按钮重分类): Helper data class so the two
- * action tiers (4 primary / 6 secondary) can be passed
- * to inline `forEach` blocks inside [SelectionBottomSheet]
- * without bloating the parent Composable with 10
- * separate lambdas. The old `SheetActionGrid` helper
- * (12 actions chunked into 3 rows of 4) is no longer
- * used since the 4+6 layout is rendered as two direct
- * `Row`s in the caller.
- */
-private data class SheetActionSpec(
-    val icon: androidx.compose.ui.graphics.vector.ImageVector,
-    val label: String,
-    val active: Boolean,
-    val tint: Color? = null,
-    // V_NOW (S-04): declared BEFORE [onClick] so the
-    // trailing-lambda call sites
-    // (`SheetActionSpec(icon, label, active) { ... }`)
-    // resolve to [onClick] (the last function-type
-    // parameter in the constructor). If [onLongClick]
-    // were declared AFTER [onClick], every existing
-    // call site would need to be rewritten to
-    // `SheetActionSpec(..., onClick = ...) { ... }`
-    // or similar — a 14-site mechanical churn that
-    // adds no value. Today only the multi-select
-    // "水平翻转" button passes `onLongClick = {...}`;
-    // the other 9 buttons default to null.
-    val onLongClick: (() -> Unit)? = null,
-    val onClick: () -> Unit,
-)
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SheetActionButton(
@@ -3366,33 +3202,6 @@ internal fun SheetActionButton(
         }
     }
 }
-
-@Composable
- private fun SheetModeToggle(
-    singleSelected: Boolean,
-    boxSelectMode: Boolean,
-    onSingle: () -> Unit,
-    onMulti: () -> Unit,
-    onBox: () -> Unit,
-) {
-    CompactSegmentedControl(
-        options = listOf("单选", "多选", "框选"),
-        modifier = Modifier.testTag("selection-mode-toggle"),
-        selectedIndex = when {
-            boxSelectMode -> 2
-            singleSelected -> 0
-            else -> 1
-        },
-        onOptionClick = { index ->
-            when (index) {
-                0 -> if (!singleSelected || boxSelectMode) onSingle()
-                1 -> if (singleSelected || boxSelectMode) onMulti()
-                2 -> if (!boxSelectMode) onBox()
-            }
-        },
-    )
-}
-
 
 @Composable
 private fun BoxScope.SelectionModeOverlay(
@@ -4564,832 +4373,116 @@ private fun BoxScope.CropOverlay(
        //     match the function's brace structure.
 }
 
-/**
- * V_NOW: minimap rendering with free-drag + edge-dock + auto-
- * collapse. Wraps the existing [CanvasMinimap] (which keeps
- * its inner canvas-pan-by-drag gesture) and adds a 3-state
- * machine on top:
- *
- *   **Expanded** (`minimapCollapsed == false`): full panel
- *     rendered at the persisted screen-space position
- *     (default: bottom-left 24dp inset). A 500ms long-press
- *     enters "moving" mode, after which the user's drag
- *     updates the position. On release, if the position is
- *     within [DOCK_THRESHOLD_DP] of any screen edge, the
- *     minimap auto-docks to that edge and collapses.
- *
- *   **Collapsed** (`minimapCollapsed == true`): the small
- *     [CollapsedMinimapIcon] is rendered at the
- *     [PockRefUiState.minimapDockEdge] anchor (top center,
- *     bottom center, center start, or center end depending
- *     on which edge). Tap or hover expands it back to
- *     Expanded. The [hoverable] modifier covers stylus / mouse
- *     hover; [clickable] covers touch.
- *
- * The 3s auto-collapse matches the top toolbar's contract:
- * the timer starts after the last REAL interaction (Press /
- * Move-with-pressed / Release), reads the wall-clock against
- * [minimapLastInteractionMs], and polls every [100ms, 1s] so
- * a hover noise burst can't keep resetting the timer
- * (same pattern as the top toolbar — see the long comment
- * block at [TopToolbar]'s LaunchedEffect).
- *
- * V_NOW: long-press drag is REMOVED. The previous
- * 3-state model (Expanded / Collapsed / Moving) collapsed
- * to a 2-state model (Expanded / Collapsed). The user spec
- * is "minimap 去掉长按功能" — the panel stays anchored
- * at its [Alignment.BottomStart] default position for
- * the whole session. The [Moving] flag, the
- * [SetMinimapMoving] dispatch, the
- * [detectDragGesturesAfterLongPress] pointerInput, the
- * 1.05× lift-scale animation, and the long-press auto-dock
- * on release are all gone. Pinch-to-zoom is also gone
- * (see the [graphicsLayer] block + the dedicated
- * V_NOW comment for the zoom-removal rationale).
- *
- * Coexistence with [CanvasMinimap]'s inner gesture: the
- * outer panel has no pointerInput now, so all pointer
- * events flow through to the inner [CanvasMinimap]'s
- * canvas-pan-by-drag untouched. No gesture conflict
- * to reason about. The "outer long-press + inner
- * drag" coexistence dance that the previous comment
- * described is no longer relevant.
- */
 @Composable
 private fun BoxScope.MinimapChrome(
     state: PockRefUiState,
     onAction: (PockRefAction) -> Unit,
     parentWidth: Float,
-    parentHeight: Float,
+    panelWidth: Dp,
 ) {
-    // Nothing to render if there are no images — the inner
-    // [CanvasMinimap] would early-return anyway, but checking
-    // here lets us skip the auto-collapse timer too (no
-    // point in timing a panel that's invisible).
     if (state.images.isEmpty()) return
-
-    val density = LocalDensity.current
-    val cornerInsetPx = with(density) { Dimens.CornerInset.toPx() }
-    val estimatedMinimapSize = with(density) { 200.dp.toPx() }
-    if (state.selectedImageIds.isNotEmpty() || state.editingGroupId != null) {
-        val parentWidthDp = with(density) { parentWidth.toDp() }
-        if (parentWidthDp < 600.dp) return
-    }
-
-    // Effective position with bounds clamping. The persisted
-    // [PockRefUiState.minimapPosition] is the top-left corner
-    // of the panel in raw pixels. [Offset.Unspecified] =
-    // "use the default bottom-left 24dp-inset position".
-    // Clamping allows up to half the panel to drift off-
-    // screen so the user can still see the other half to
-    // drag it back.
-    // V_NOW (alignment fix): the default position
-    // places the element's top-left at the bottom-left
-    // corner with [CornerInset] padding. The Y coordinate
-    // is the top of the collapsed bar (44dp tall) so the
-    // bar's bottom edge lands at [parentHeight - CornerInset],
-    // flush with the FAB. The expanded minimap uses
-    // align+padding (offset = Zero at default) and is
-    // unaffected by this value.
-    val defaultPosition = Offset(
-        x = cornerInsetPx,
-        y = parentHeight - with(density) { Dimens.BottomPanelChromeSize.toPx() } - cornerInsetPx,
-    )
-    val effectivePosition = if (state.minimapPosition == Offset.Unspecified) {
-        defaultPosition
-    } else {
-        Offset(
-            x = state.minimapPosition.x.coerceIn(
-                minimumValue = -estimatedMinimapSize * 0.5f,
-                maximumValue = parentWidth - estimatedMinimapSize * 0.5f,
-            ),
-            y = state.minimapPosition.y.coerceIn(
-                minimumValue = -estimatedMinimapSize * 0.5f,
-                maximumValue = parentHeight - estimatedMinimapSize * 0.5f,
-            ),
-        )
-    }
-
-    // V_NOW (user feedback "minimap 取消 3s 自动收起"): the
-    // 3s auto-collapse (matching the top toolbar's contract)
-    // is REMOVED. The user's stated rule is "minimap 只在
-    // 被拖到屏幕左/右/上/下任一边缘时才自动隐藏,否则
-    // 一直显示". So the auto-collapse timer no longer fires
-    // on idle — the minimap stays expanded at its current
-    // position until the user explicitly drags it to an
-    // edge (the [onDragEnd] dock-detection block at the
-    // pointerInput is the single path that flips
-    // [minimapCollapsed] = true). The
-    // [minimapLastInteractionMs] state and the updates to
-    // it on tap / drag are kept (in case a future feature
-    // wants to read "last interaction time" — e.g. for
-    // analytics, or a user-toggleable "auto-collapse" opt-in
-    // setting), but nothing reads it for the collapse decision
-    // anymore. The whole
-    // "matching the top toolbar's auto-collapse contract"
-    // framing that justified the previous timer is gone:
-    // the minimap's auto-collapse is now a USER ACTION
-    // (drag-to-edge), not a passive timer.
-
-    // V_NOW (user feedback "拖动 minimap 粘滞"): the previous
-    // design read [effectivePosition] (derived from the
-    // [state.minimapPosition] StateFlow value) on every drag
-    // frame, and wrote the new position back to the StateFlow
-    // on every frame. That's: drag event → dispatch action →
-    // ViewModel.setMinimapPosition → appPrefs.putFloat.apply() +
-    // _uiState.update { copy() } → StateFlow emission →
-    // recomposition → [effectivePosition] recomputed →
-    // [currentEffectivePos] updated → next-frame offset { }
-    // reads it. On a 60Hz device that's 16-32ms of latency per
-    // frame, which the user reported as "粘滞" (sticky / lagging
-    // behind the finger). The Compose recomposition + offset
-    // readback is the bottleneck, not the actual drag math.
-    //
-    // Fix: use a LOCAL [mutableStateOf] as the source of truth
-    // during drag. The drag handler writes to it directly
-    // (one mutable-state write → next frame's offset reads the
-    // new value, no StateFlow roundtrip). The ViewModel /
-    // SharedPreferences write happens only ON DRAG END so a
-    // single [putFloat().apply()] covers the whole drag, not
-    // 60 per second. For app-kill-during-drag safety we also
-    // write to the ViewModel on every drag frame in the
-    // background (cheap, async, doesn't block the UI).
-    //
-    // [localPosition] is initialized from [effectivePosition]
-    // and is the SINGLE source of truth for the rendered
-    // [offset { }]. The [LaunchedEffect] below keeps it in
-    // sync with [state.minimapPosition] when the state changes
-    // from outside our drag handler (e.g. user restored from
-    // pref, or some other code path moves the minimap).
-    val localPosition = remember { mutableStateOf(effectivePosition) }
-    // V_NOW (alignment fix — minimap bottom = FAB bottom):
-    // the actual measured size of the panel Box (varies with
-    // scene bbox aspect ratio, clamped to [60dp, 200dp] on
-    // each dim). The default `effectivePosition` uses
-    // [estimatedMinimapSize] = 200dp as a placeholder for
-    // the math (so the user can't drag a non-existent box
-    // off the screen), but when the actual panel size is
-    // < 200dp on a tall scene, the panel's bottom edge
-    // ended up at [H - 24 - 200 + actualH] instead of
-    // [H - 24] — visibly higher than the FAB. We read the
-    // post-layout [IntSize] via [Modifier.onSizeChanged] and
-    // use it in the expanded-branch [Modifier.offset]
-    // math so the box's bottom edge is always at exactly
-    // [parentHeight - 24] when the user is at the default
-    // position. The collapsed (小白条) branch already
-    // anchors its touch target's bottom to [H - 24]
-    // unconditionally (the touch target is a fixed
-    // 32dp / 64dp box whose bottom is at
-    // [parentHeight - touchHeight - cornerInset] = H - 56,
-    // so its bottom is H - 56 + 32 = H - 24 — already
-    // aligned with the FAB; the only fix needed is the
-    // expanded branch, which has variable panel size).
-    val panelActualSize = remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-    // V_NOW (user feedback "minimap 取消 3s 自动收起"): the
-    // [minimapLastInteractionMs] timestamp and its
-    // tap/hover/drag updates were removed along with the
-    // 3s auto-collapse timer (see the comment block above
-    // the empty block where the LaunchedEffect used to be).
-    // Nothing reads the timestamp anymore, so tracking it
-    // would be dead writes. A future "auto-collapse" opt-in
-    // setting would re-introduce both the var and the
-    // writes in one go.
-    androidx.compose.runtime.LaunchedEffect(state.minimapPosition) {
-        if (state.minimapPosition != Offset.Unspecified) {
-            localPosition.value = Offset(
-                x = state.minimapPosition.x.coerceIn(
-                    minimumValue = -estimatedMinimapSize * 0.5f,
-                    maximumValue = parentWidth - estimatedMinimapSize * 0.5f,
-                ),
-                y = state.minimapPosition.y.coerceIn(
-                    minimumValue = -estimatedMinimapSize * 0.5f,
-                    maximumValue = parentHeight - estimatedMinimapSize * 0.5f,
-                ),
-            )
-        }
-    }
-
-    // V_NOW: pinch-to-zoom state removed (see
-    // [graphicsLayer] block below + pinch
-    // pointerInput removal above). The
-    // [liveZoom] mutableFloatState, the
-    // StateFlow→local sync LaunchedEffect,
-    // and the 180ms debounced
-    // [SetMinimapZoomScale] dispatch are
-    // all gone. [state.minimapZoomScale] is
-    // still read at first composition to
-    // seed nothing (the field is unused
-    // here now), and the data layer
-    // (PockRefAction / AppPreferences /
-    // ViewModel reducer) is intentionally
-    // preserved untouched.
-
-    // RememberUpdatedState so the pointerInput coroutine
-    // (which is keyed on Unit and never re-collects) sees
-    // the latest parent size on every drag frame. The local
-    // position is already a mutableStateOf so we can read
-    // its .value directly without rememberUpdatedState.
-    val currentParentWidth by rememberUpdatedState(parentWidth)
-    val currentParentHeight by rememberUpdatedState(parentHeight)
-
-    // V_NOW (user feedback "minimap 取消 3s 自动收起"): the
-    // 3s auto-collapse (matching the top toolbar's contract)
-    // is REMOVED. The user's stated rule is "minimap 只在
-    // 被拖到屏幕左/右/上/下任一边缘时才自动隐藏,否则
-    // 一直显示". So the auto-collapse timer no longer fires
-    // on idle — the minimap stays expanded at its current
-    // position until the user explicitly drags it to an
-    // edge (the [onDragEnd] dock-detection block at the
-    // pointerInput is the single path that flips
-    // [minimapCollapsed] = true). The
-    // [minimapLastInteractionMs] state and the updates to
-    // it on tap / drag are kept (in case a future feature
-    // wants to read "last interaction time" — e.g. for
-    // analytics, or a user-toggleable "auto-collapse" opt-in
-    // setting), but nothing reads it for the collapse decision
-    // anymore. The whole
-    // "matching the top toolbar's auto-collapse contract"
-    // framing that justified the previous timer is gone:
-    // the minimap's auto-collapse is now a USER ACTION
-    // (drag-to-edge), not a passive timer.
-    //
-    // The 1-frame latency the `minimapLastInteractionMs`
-    // `mutableLongStateOf` had been paying for is also
-    // recovered — the only `remember { ... }` left for the
-    // timestamp is the call-site update, not the polling
-    // loop reading it.
-
-    // V_NOW: long-press zoom slider state shared by both
-    // collapsed and expanded minimap branches.
-    val zoomSliderActive = remember { mutableStateOf(false) }
-    val hapticFeedback = LocalHapticFeedback.current
-    val currentOnAction by rememberUpdatedState(onAction)
+    val width = with(LocalDensity.current) { parentWidth.toDp() }
     val currentCanvasScale by rememberUpdatedState(state.canvasScale)
-
-    // Auto-dismiss: slider disappears after 3 s of inactivity.
-    // Any slider drag resets the timer.
-    val sliderInteractionStamp = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(zoomSliderActive.value) {
-        if (!zoomSliderActive.value) return@LaunchedEffect
-        while (true) {
+    val currentOnAction by rememberUpdatedState(onAction)
+    val hapticFeedback = LocalHapticFeedback.current
+    val zoomSliderActive = remember { mutableStateOf(false) }
+    var zoomHeld by remember { mutableStateOf(false) }
+    LaunchedEffect(zoomSliderActive.value, zoomHeld) {
+        if (zoomSliderActive.value && !zoomHeld) {
             delay(3000L)
-            // If no interaction happened during the wait, dismiss.
-            if (sliderInteractionStamp.longValue == 0L) {
-                zoomSliderActive.value = false
-                break
-            }
-            // An interaction occurred; reset stamp and wait again.
-            sliderInteractionStamp.longValue = 0L
+            zoomSliderActive.value = false
         }
     }
-
-    // Morph progress: 0f = minimap, 1f = zoom slider.
-    // V_NOW: M3 spec — 长按展开走 emphasized 曲线 250ms,
-    // 松手回弹走 standard 曲线 150ms (旧值 300/200ms 是早期近似,
-    // 现在对齐 M3 spec).
     val morphProgress by animateFloatAsState(
         targetValue = if (zoomSliderActive.value) 1f else 0f,
         animationSpec = if (zoomSliderActive.value) {
-            tween(durationMillis = 250, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))
+            tween(250, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))
         } else {
-            tween(durationMillis = 150, easing = FastOutSlowInEasing)
+            tween(150, easing = FastOutSlowInEasing)
         },
         label = "minimapToSlider",
     )
-
-    // V_NOW: slider orientation resolved from the user's
-    // [minimapSliderOrientation] setting. Used by both the
-    // long-press temporary slider and the persistent slider
-    // so they always match. ADAPTIVE uses scene aspect:
-    // portrait (height > width) → vertical, else horizontal.
     val sliderOrientation = when (state.minimapSliderOrientation) {
-        com.pockref.app.model.MinimapSliderOrientation.HORIZONTAL -> Orientation.Horizontal
-        com.pockref.app.model.MinimapSliderOrientation.VERTICAL -> Orientation.Vertical
-        com.pockref.app.model.MinimapSliderOrientation.ADAPTIVE -> {
-            val bbox = computeSceneBboxForMinimap(state.images)
-            if (bbox.height > bbox.width) Orientation.Vertical else Orientation.Horizontal
+        MinimapSliderOrientation.HORIZONTAL -> Orientation.Horizontal
+        MinimapSliderOrientation.VERTICAL -> Orientation.Vertical
+        MinimapSliderOrientation.ADAPTIVE -> {
+            val bounds = remember(state.images) { computeSceneBboxForMinimap(state.images) }
+            if (bounds.height > bounds.width) Orientation.Vertical else Orientation.Horizontal
         }
     }
-
-    // V_NOW: when minimapDisplayMode == SLIDER, show a
-    // persistent zoom slider instead of the minimap.
-    // Orientation is resolved from the user's
-    // [minimapSliderOrientation] setting (ADAPTIVE uses
-    // scene aspect, same logic as the long-press slider).
-    // Double-tap on the slider collapses it to the small
-    // white bar (same as minimap double-tap behavior).
-    if (state.minimapDisplayMode == com.pockref.app.model.MinimapDisplayMode.SLIDER) {
-        if (state.minimapCollapsed) {
-            // Slider collapsed: show the same small white bar
-            // as the minimap collapsed state. Single-tap or
-            // double-tap expands back to the slider.
-            val edge = state.minimapDockEdge
-            val touchWidthPx = with(density) { Dimens.MinTouchTarget.toPx() }
-            val touchHeightPx = touchWidthPx
-            Box(
-                modifier = Modifier
-                    .offset {
-                        when (edge) {
-                            com.pockref.app.model.MinimapDockEdge.TOP,
-                            com.pockref.app.model.MinimapDockEdge.BOTTOM -> {
-                                val clampedX = localPosition.value.x.coerceIn(
-                                    minimumValue = cornerInsetPx,
-                                    maximumValue = currentParentWidth - touchWidthPx - cornerInsetPx,
-                                )
-                                val yEdgePx = if (edge == com.pockref.app.model.MinimapDockEdge.TOP) {
-                                    cornerInsetPx
-                                } else {
-                                    currentParentHeight - touchHeightPx - cornerInsetPx
-                                }
-                                IntOffset(x = clampedX.toInt(), y = yEdgePx.toInt())
-                            }
-                            com.pockref.app.model.MinimapDockEdge.LEFT,
-                            com.pockref.app.model.MinimapDockEdge.RIGHT -> {
-                                val clampedY = localPosition.value.y.coerceIn(
-                                    minimumValue = cornerInsetPx,
-                                    maximumValue = currentParentHeight - touchHeightPx - cornerInsetPx,
-                                )
-                                val xEdgePx = if (edge == com.pockref.app.model.MinimapDockEdge.LEFT) {
-                                    cornerInsetPx
-                                } else {
-                                    currentParentWidth - touchWidthPx - cornerInsetPx
-                                }
-                                IntOffset(x = xEdgePx.toInt(), y = clampedY.toInt())
-                            }
-                            com.pockref.app.model.MinimapDockEdge.NONE -> {
-                                IntOffset(
-                                    x = cornerInsetPx.toInt(),
-                                    y = (currentParentHeight - touchHeightPx - cornerInsetPx).toInt(),
-                                )
-                            }
-                        }
-                    }
-                    .pointerInput(state.minimapDockEdge) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                if (!zoomSliderActive.value) {
-                                    onAction(PockRefAction.SetMinimapCollapsed(false))
-                                }
-                            },
-                        )
-                    },
-            ) {
-                CollapsedMinimapIcon(
-                    edge = state.minimapDockEdge,
-                    spenHoverZoomEnabled = state.spenHoverZoomEnabled,
-                    onExpand = {
-                        if (!zoomSliderActive.value) {
-                            onAction(PockRefAction.SetMinimapCollapsed(false))
-                        }
-                    },
-                    onLongPress = {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                        zoomSliderActive.value = true
-                        sliderInteractionStamp.longValue = System.currentTimeMillis()
-                    },
-                    // V_NOW: do NOT dismiss on long-press end;
-                    // slider stays for drag. Dismissed via
-                    // onValueChangeFinished or tap-outside.
-                    onLongPressEnd = {},
-                    // V_NOW (2026-06-07): drag-after-long-
-                    // press on the SLIDER-mode collapsed
-                    // capsule is also dispatched as
-                    // [SetCanvasZoom], same as the
-                    // MAP-mode collapsed path above. The
-                    // SLIDER mode and the MAP mode share
-                    // the same minimap state machine so
-                    // the user can press-and-drag either
-                    // chrome variant to scale the
-                    // canvas.
-                    onDrag = { dragAmount ->
-                        val scaleDelta = -dragAmount.y * 0.005f
-                        val newScale = (currentCanvasScale * (1f + scaleDelta))
-                            .coerceIn(MIN_CANVAS_SCALE, MAX_CANVAS_SCALE)
-                        currentOnAction(PockRefAction.SetCanvasZoom(newScale))
-                        sliderInteractionStamp.longValue = System.currentTimeMillis()
-                    },
-                )
-            }
-        } else {
-            // Slider expanded: show the zoom slider with
-            // double-tap to collapse.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = Dimens.CornerInset, bottom = Dimens.CornerInset)
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                val pos = localPosition.value
-                                val nearestEdge = when {
-                                    state.minimapPosition == Offset.Unspecified ->
-                                        com.pockref.app.model.MinimapDockEdge.NONE
-                                    pos.x < currentParentWidth / 2f ->
-                                        com.pockref.app.model.MinimapDockEdge.LEFT
-                                    else ->
-                                        com.pockref.app.model.MinimapDockEdge.RIGHT
-                                }
-                                onAction(PockRefAction.SetMinimapDockEdge(nearestEdge))
-                                onAction(PockRefAction.SetMinimapCollapsed(true))
-                            },
-                        )
-                    },
-            ) {
+    fun startZoom() {
+        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+        zoomSliderActive.value = true
+        zoomHeld = true
+    }
+    fun dragZoom(delta: Offset) {
+        val scale = currentCanvasScale * (1f - delta.y * 0.005f)
+        currentOnAction(PockRefAction.SetCanvasZoom(scale.coerceIn(MIN_CANVAS_SCALE, MAX_CANVAS_SCALE)))
+    }
+    fun collapse() {
+        zoomSliderActive.value = false
+        val edge = when {
+            state.minimapDockEdge != MinimapDockEdge.NONE -> state.minimapDockEdge
+            state.minimapPosition == Offset.Unspecified -> MinimapDockEdge.NONE
+            state.minimapPosition.x < parentWidth / 2f -> MinimapDockEdge.LEFT
+            else -> MinimapDockEdge.RIGHT
+        }
+        currentOnAction(PockRefAction.SetMinimapDockEdge(edge))
+        currentOnAction(PockRefAction.SetMinimapCollapsed(true))
+    }
+    MinimapNavigation(
+        state = state,
+        width = width,
+        onAction = onAction,
+        onCollapse = ::collapse,
+        collapsedButton = {
+            CollapsedMinimapIcon(
+                edge = MinimapDockEdge.NONE,
+                embedded = true,
+                spenHoverZoomEnabled = state.spenHoverZoomEnabled,
+                onExpand = {
+                    if (!zoomSliderActive.value) currentOnAction(PockRefAction.SetMinimapCollapsed(false))
+                },
+                onLongPress = ::startZoom,
+                onLongPressEnd = { zoomHeld = false },
+                onDrag = ::dragZoom,
+            )
+        },
+    ) {
+        val panelModifier = Modifier.pointerInput(state.minimapPosition, parentWidth) {
+            detectTapGestures(onDoubleTap = { collapse() })
+        }
+        if (state.minimapDisplayMode == MinimapDisplayMode.SLIDER) {
+            Box(panelModifier.widthIn(max = panelWidth)) {
                 MinimapZoomSlider(
                     orientation = sliderOrientation,
                     currentValue = state.canvasScale,
-                    onValueChange = { newValue ->
-                        onAction(PockRefAction.SetCanvasZoom(newValue))
-                    },
+                    onValueChange = { currentOnAction(PockRefAction.SetCanvasZoom(it)) },
                     onValueChangeFinished = {},
                 )
             }
-        }
-        return
-    }
-
-    if (state.minimapCollapsed) {
-        // V_NOW (iOS PiP-style minimap — position
-        // preservation): the bar is positioned via
-        // [Modifier.offset] keyed on [localPosition]
-        // (the same draggable state the expanded
-        // panel uses), NOT via [Modifier.align] +
-        // [Modifier.padding]. The previous
-        // [Alignment.CenterEnd] / [Alignment.BottomCenter]
-        // approach anchored the bar to the screen-edge
-        // MIDDLE (vertically for left/right, horizontally
-        // for top/bottom) and DISCARDED the user's
-        // drag-position — when the user dragged the
-        // minimap to e.g. the upper-right area, then
-        // released near the right edge, the bar
-        // collapsed but jumped to the vertical center
-        // of the right edge, losing the user's
-        // intentional Y position. The new design:
-        //   - X is anchored to the docked screen edge
-        //     (left/right) with [Dimens.CornerInset]
-        //     padding
-        //   - X (or Y) along the edge is taken from
-        //     [localPosition.value] so the bar lands
-        //     where the user dropped it
-        //   - Clamped to the visible viewport so the
-        //     bar can't sit half off-screen
-        // The bar's touch target still owns the iOS
-        // PiP capsule + hover-grow + click-to-expand
-        // (see [CollapsedMinimapIcon]); this Box is
-        // the position + double-tap-toggle shell.
-        val edge = state.minimapDockEdge
-        // V_NOW (0-frame lag fix): the bar's
-        // screen-edge axis math is done INSIDE
-        // the [graphicsLayer] block (DRAW phase)
-        // below, NOT in a separate composition-
-        // time snapshot. Pre-computing the
-        // position into a local `val` (the
-        // previous design) made it a 1-frame
-        // snapshot of [localPosition]: when the
-        // drag handler wrote [localPosition.value],
-        // the next frame's composition
-        // re-evaluated the [if] branch and
-        // re-ran [barOffset], but the actual
-        // offset was applied with that 1-frame
-        // lag. The new design lets the graphics
-        // layer block read [localPosition.value]
-        // DIRECTLY in the draw phase, applying
-        // the new value on the same frame the
-        // write happens.
-        //
-        // Touch target dimensions (64dp × 32dp
-        // for TOP/BOTTOM, 32dp × 64dp for
-        // LEFT/RIGHT) are pre-composed at the
-        // top of the function so the graphics
-        // layer block only does the per-frame
-        // axis-clamp math.
-        // V_NOW: touch target matches [CollapsedMinimapIcon]
-        // dimensions — 44dp along the bar's long axis
-        // (same as the auto-layout FAB height for
-        // horizontal alignment), 32dp along the short
-        // axis. These vary by edge direction.
-        val touchWidthPx = with(density) { Dimens.MinTouchTarget.toPx() }
-        val touchHeightPx = touchWidthPx
-        androidx.compose.foundation.layout.Box(
-            modifier = Modifier
-                // V_NOW (lag fix — REVISED, same
-                // rationale as the expanded
-                // branch above): the previous
-                // 0-frame attempt used
-                // [Modifier.graphicsLayer { translationX = ... }]
-                // for the bar, but
-                // [graphicsLayer] did not
-                // move the hit region in
-                // this Compose version —
-                // the visual bar appeared
-                // at the new position but
-                // the touch hit region
-                // stayed at the Box's
-                // layout position, so
-                // double-tap to expand
-                // the bar from a
-                // non-default Y position
-                // (the whole point of the
-                // position-preserving
-                // redesign) failed
-                // silently.
-                //
-                // Reverted to
-                // [Modifier.offset { ... }]
-                // (layout phase, 1-frame
-                // latency) so the hit
-                // region follows the bar.
-                // Accept the 1-frame lag
-                // — the bar isn't being
-                // dragged while collapsed
-                // (only the expanded
-                // panel supports drag),
-                // so the lag is only
-                // visible on the
-                // expand/collapse
-                // transition, not on
-                // continuous interaction.
-                // [Modifier.offset] reads
-                // [localPosition.value]
-                // in the layout phase
-                // and DOES move both
-                // the visual position
-                // AND the hit region
-                // — which is what we
-                // need.
-                .offset {
-                    when (edge) {
-                        com.pockref.app.model.MinimapDockEdge.TOP,
-                        com.pockref.app.model.MinimapDockEdge.BOTTOM -> {
-                            val clampedX = localPosition.value.x.coerceIn(
-                                minimumValue = cornerInsetPx,
-                                maximumValue = currentParentWidth - touchWidthPx - cornerInsetPx,
-                            )
-                            val yEdgePx = if (edge == com.pockref.app.model.MinimapDockEdge.TOP) {
-                                cornerInsetPx
-                            } else {
-                                currentParentHeight - touchHeightPx - cornerInsetPx
-                            }
-                            IntOffset(x = clampedX.toInt(), y = yEdgePx.toInt())
-                        }
-                        com.pockref.app.model.MinimapDockEdge.LEFT,
-                        com.pockref.app.model.MinimapDockEdge.RIGHT -> {
-                            val clampedY = localPosition.value.y.coerceIn(
-                                minimumValue = cornerInsetPx,
-                                maximumValue = currentParentHeight - touchHeightPx - cornerInsetPx,
-                            )
-                            val xEdgePx = if (edge == com.pockref.app.model.MinimapDockEdge.LEFT) {
-                                cornerInsetPx
-                            } else {
-                                currentParentWidth - touchWidthPx - cornerInsetPx
-                            }
-                            IntOffset(x = xEdgePx.toInt(), y = clampedY.toInt())
-                        }
-                        com.pockref.app.model.MinimapDockEdge.NONE -> {
-                            IntOffset(
-                                x = cornerInsetPx.toInt(),
-                                y = (currentParentHeight - touchHeightPx - cornerInsetPx).toInt(),
-                            )
-                        }
-                    }
-                }
-                // V_NOW (iOS PiP-style): double-tap
-                // on the bar toggles to the expanded
-                // panel. This is a complement to
-                // single-tap (handled inside
-                // [CollapsedMinimapIcon]) and to
-                // hover-to-expand (same): a user
-                // with no hover capability (touch
-                // screen, no stylus) can still
-                // expand the bar with a deliberate
-                // double-tap, mirroring the iOS
-                // PiP-window double-tap-to-toggle
-                // grammar.
-                .pointerInput(state.minimapDockEdge) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            if (!zoomSliderActive.value) {
-                                onAction(PockRefAction.SetMinimapCollapsed(false))
-                            }
-                        },
-                    )
-                },
-        ) {
-                CollapsedMinimapIcon(
-                    edge = state.minimapDockEdge,
-                    spenHoverZoomEnabled = state.spenHoverZoomEnabled,
-                    onExpand = {
-                        // V_NOW: guard — if the zoom slider is
-                        // currently active (long-press triggered),
-                        // don't expand to the full minimap. The
-                        // slider overlay handles the interaction;
-                        // expanding would dismiss the slider and
-                        // show the full minimap instead of returning
-                        // to the collapsed bar.
-                        if (!zoomSliderActive.value) {
-                            onAction(PockRefAction.SetMinimapCollapsed(false))
-                        }
-                    },
-                    onLongPress = {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                        zoomSliderActive.value = true
-                        sliderInteractionStamp.longValue = System.currentTimeMillis()
-                    },
-                    // V_NOW: do NOT set zoomSliderActive = false
-                    // on long-press end. The slider should remain
-                    // visible so the user can drag it. The slider
-                    // is dismissed via onValueChangeFinished (drag
-                    // complete) or by tapping outside the slider.
-                    onLongPressEnd = {},
-                    // V_NOW (2026-06-07): drag-after-long-
-                    // press on the collapsed capsule is
-                    // dispatched as a multiplicative
-                    // [SetCanvasZoom]. Same gain (-0.005f
-                    // on dragAmount.y) as the expanded
-                    // minimap path so the two surfaces feel
-                    // identical to scale. Horizontal drag
-                    // deltas are ignored (dragAmount.x
-                    // doesn't factor into scaleDelta) which
-                    // matches the y-only semantics of the
-                    // expanded panel.
-                    onDrag = { dragAmount ->
-                        val scaleDelta = -dragAmount.y * 0.005f
-                        val newScale = (currentCanvasScale * (1f + scaleDelta))
-                            .coerceIn(MIN_CANVAS_SCALE, MAX_CANVAS_SCALE)
-                        currentOnAction(PockRefAction.SetCanvasZoom(newScale))
-                        // Reset the 3s auto-dismiss timer
-                        // on every drag tick — same as the
-                        // expanded panel — so the slider
-                        // overlay doesn't fade out from
-                        // under the user's finger mid-drag.
-                        sliderInteractionStamp.longValue = System.currentTimeMillis()
+        } else {
+            Box(panelModifier.pointerInput(Unit) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { startZoom() },
+                    onDrag = { _, delta -> dragZoom(delta) },
+                    onDragEnd = { zoomHeld = false },
+                    onDragCancel = {
+                        zoomHeld = false
+                        zoomSliderActive.value = false
                     },
                 )
-        }
-    } else {
-        // Full minimap panel.
-        // Double-tap collapses to dock bar.
-
-        androidx.compose.foundation.layout.Box(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = Dimens.CornerInset, bottom = Dimens.CornerInset)
-                .onSizeChanged { panelActualSize.value = it }
-                .offset {
-                    if (state.minimapPosition == Offset.Unspecified) {
-                        IntOffset.Zero
-                    } else {
-                        val alignedX = cornerInsetPx
-                        val alignedY = currentParentHeight - panelActualSize.value.height
-                        IntOffset(
-                            x = (localPosition.value.x - alignedX).toInt(),
-                            y = (localPosition.value.y - alignedY).toInt(),
-                        )
-                    }
-                }
-                .graphicsLayer {
-                    shadowElevation = 0f
-                }
-                // V_NOW (gesture contract, revised
-                // 2026-06-07 after user feedback): the
-                // expanded minimap supports BOTH a
-                // double-tap-to-collapse AND a
-                // long-press-to-scale. They coexist
-                // without conflict via TWO separate
-                // [Modifier.pointerInput] blocks stacked
-                // on the same Box:
-                //
-                //   1. [detectTapGestures(onDoubleTap=...)]
-                //      — handles fast tap-tap within the
-                //      double-tap timeout (default ~300ms).
-                //      Fires [SetMinimapCollapsed(true)] to
-                //      fold the minimap into the dock bar.
-                //      This detector is the FIRST
-                //      [pointerInput] so it sits behind the
-                //      drag detector in the gesture-pipeline
-                //      order (later detectors get first
-                //      crack at the down event); but both
-                //      detectors only consume the gesture
-                //      after a 300-500ms timeout, so in
-                //      practice a fast tap-tap flows
-                //      through to BOTH detectors and the
-                //      drag detector correctly sees it as
-                //      "released before the long-press
-                //      threshold" and stays quiet.
-                //   2. [detectDragGesturesAfterLongPress(...)]
-                //      — handles long-press-then-drag for
-                //      direct scale manipulation. [onDragStart]
-                //      fires at the 500ms threshold with
-                //      haptic feedback. [onDrag] maps
-                //      dragAmount.y to a multiplicative
-                //      scale delta (向上拖放大, 向下拖
-                //      缩小; 横向 drag 被忽略, 跟双指
-                //      捏合的 y-only 语义一致). [onDragEnd]
-                //      leaves the slider visible for the
-                //      3s auto-dismiss; [onDragCancel]
-                //      collapses immediately.
-                //
-                // Why this works without gesture-pipeline
-                // conflicts:
-                //   - Double-tap (fast tap-tap within
-                //     ~300ms): both detectors see the down
-                //     event, both see up before their own
-                //     timeout. The tap detector fires
-                //     [onDoubleTap]. The drag detector
-                //     doesn't fire [onDragStart] (its 500ms
-                //     threshold isn't met). No conflict.
-                //   - Long-press (≥500ms hold): the drag
-                //     detector commits to drag-mode at 500ms
-                //     and consumes the gesture, so the tap
-                //     detector never gets a chance to fire
-                //     [onDoubleTap] (the second tap would
-                //     arrive after the gesture is already
-                //     consumed). No conflict.
-                //   - Long-press + drag: same as long-press
-                //     + drag fires [onDrag] on every move.
-                //     Tap detector stays quiet.
-                //   - Quick tap (no double-tap, no long
-                //     press): neither detector fires.
-                //     [clickable] on the [CanvasMinimap]
-                //     inner is untouched (no change in
-                //     semantics).
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            // Restore the double-tap-to-
-                            // collapse UX (previously removed
-                            // in 方案 1, restored in this
-                            // revision per user request). The
-                            // `drag detector will see
-                            // <500ms hold and stay quiet, so
-                            // the only response is the
-                            // collapse.
-                            zoomSliderActive.value = false
-                            val pos = localPosition.value
-                            val nearestEdge = when {
-                                state.minimapPosition == Offset.Unspecified ->
-                                    com.pockref.app.model.MinimapDockEdge.NONE
-                                pos.x < currentParentWidth / 2f ->
-                                    com.pockref.app.model.MinimapDockEdge.LEFT
-                                else ->
-                                    com.pockref.app.model.MinimapDockEdge.RIGHT
-                            }
-                            onAction(PockRefAction.SetMinimapDockEdge(nearestEdge))
-                            onAction(PockRefAction.SetMinimapCollapsed(true))
-                        },
-                    )
-                }
-                .pointerInput(Unit) {
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = {
-                            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                            zoomSliderActive.value = true
-                            sliderInteractionStamp.longValue = System.currentTimeMillis()
-                        },
-                        onDrag = { _, dragAmount ->
-                            // dragAmount.y: negative when
-                            // dragging UP. UP = ZOOM IN
-                            // (matches pinch-zoom
-                            // semantics). 0.005f gain
-                            // matched to the canvas
-                            // pinch-zoom baseline so a
-                            // full screen-height drag of
-                            // ~1700px covers a ~2.1x
-                            // scale change.
-                            val scaleDelta = -dragAmount.y * 0.005f
-                            val newScale = (currentCanvasScale * (1f + scaleDelta))
-                                .coerceIn(MIN_CANVAS_SCALE, MAX_CANVAS_SCALE)
-                            currentOnAction(PockRefAction.SetCanvasZoom(newScale))
-                            sliderInteractionStamp.longValue = System.currentTimeMillis()
-                        },
-                        onDragEnd = {
-                            // Don't collapse here — the
-                            // existing 3s auto-dismiss
-                            // handles teardown.
-                        },
-                        onDragCancel = {
-                            zoomSliderActive.value = false
-                        },
-                    )
-                }
-        ) {
-            CanvasMinimap(
-                state = state,
-                onAction = onAction,
-                modifier = Modifier.graphicsLayer(alpha = 1f - morphProgress),
-                isCollapsed = false,
-                onExpand = {},
-            )
+            }) {
+                CanvasMinimap(
+                    state = state,
+                    onAction = onAction,
+                    maxPanelSide = panelWidth,
+                    modifier = Modifier.graphicsLayer(alpha = 1f - morphProgress),
+                )
+            }
         }
     }
-
-    // V_NOW: tap-outside dismiss — when the zoom slider is
-    // active, a transparent full-size overlay catches taps
-    // anywhere on the canvas and dismisses the slider. The
-    // overlay is placed BEFORE the slider Box so the slider
-    // (rendered on top) still consumes its own touch events;
-    // only taps that fall through to the overlay (i.e. outside
-    // the slider) trigger the dismiss.
+    // Keep the drag target composed while the temporary slider is accepting input.
     if (morphProgress > 0.01f) {
         Box(
             modifier = Modifier
@@ -5400,52 +4493,24 @@ private fun BoxScope.MinimapChrome(
                     }
                 },
         )
-    }
-
-    // V_NOW: shared temporary zoom slider overlay, rendered
-    // at the same position as the persistent slider
-    // (BottomStart + CornerInset). Appears on long-press of
-    // the collapsed bar or the expanded minimap, regardless
-    // of display mode. Uses the same orientation as the
-    // persistent slider (from minimapSliderOrientation setting).
-    // Dismissed when: (1) slider drag completes
-    // (onValueChangeFinished), or (2) user taps outside the
-    // slider (overlay above).
-    if (morphProgress > 0.01f) {
         Box(
             modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = Dimens.CornerInset, bottom = Dimens.CornerInset)
+                .minimapPlacement(state)
                 .graphicsLayer(alpha = morphProgress)
-                // V_NOW: swipe-left to dismiss the slider.
-                // Detects a quick horizontal swipe to the left
-                // on the slider container and collapses it back
-                // to the collapsed bar. Uses
-                // [awaitEachGesture] so it doesn't interfere
-                // with the Slider's own drag handling — the
-                // Slider consumes events inside its bounds,
-                // but a fast swipe that starts on the
-                // container edge (outside the Slider track)
-                // or a swipe that the Slider doesn't consume
-                // will trigger the dismiss.
                 .pointerInput(Unit) {
                     awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        zoomHeld = true
+                        zoomSliderActive.value = true
                         var totalDragX = 0f
-                        do {
-                            // Use [PointerEventPass.Initial] to observe
-                            // drag events before the inner Slider
-                            // consumes them. We only read, never
-                            // consume — the Slider still works
-                            // normally.
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull() ?: continue
-                            totalDragX += change.positionChange().x
-                        } while (event.type != PointerEventType.Release)
-                        // Swipe left threshold: at least 60px
-                        // of horizontal movement to the left
-                        if (totalDragX < -60f) {
-                            zoomSliderActive.value = false
+                        try {
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                totalDragX += event.changes.first().positionChange().x
+                            } while (event.changes.any { it.pressed })
+                            if (totalDragX < -60f) zoomSliderActive.value = false
+                        } finally {
+                            zoomHeld = false
                         }
                     }
                 },
@@ -5454,14 +4519,14 @@ private fun BoxScope.MinimapChrome(
                 orientation = sliderOrientation,
                 currentValue = currentCanvasScale,
                 onValueChange = { newValue ->
-                    sliderInteractionStamp.longValue = System.currentTimeMillis()
                     currentOnAction(PockRefAction.SetCanvasZoom(newValue))
                 },
-                onValueChangeFinished = { zoomSliderActive.value = false },
+                onValueChangeFinished = {},
             )
         }
     }
 }
+
 
 /**
  * M3 zoom slider that replaces the minimap on long-press
@@ -5599,7 +4664,14 @@ private fun MinimapZoomSlider(
  * bounds' center.
  */
 private fun Modifier.verticalLayoutSwap() = this.layout { measurable, constraints ->
-    val placeable = measurable.measure(constraints)
+    val placeable = measurable.measure(
+        constraints.copy(
+            minWidth = constraints.minHeight,
+            maxWidth = constraints.maxHeight,
+            minHeight = constraints.minWidth,
+            maxHeight = constraints.maxWidth,
+        ),
+    )
     layout(placeable.height, placeable.width) {
         placeable.place(
             x = -(placeable.width - placeable.height) / 2,
@@ -5848,17 +4920,6 @@ private fun ToolbarIconButton(
         )
     }
 }
-
-@Composable
-private fun HighFreqActions(
-    canUndo: Boolean,
-    canRedo: Boolean,
-    onAction: (PockRefAction) -> Unit,
-) {
-    ToolbarIconButton(Icons.AutoMirrored.Rounded.Undo, "撤销", onClick = { onAction(PockRefAction.Undo) }, enabled = canUndo)
-    ToolbarIconButton(Icons.AutoMirrored.Rounded.Redo, "重做", onClick = { onAction(PockRefAction.Redo) }, enabled = canRedo)
-}
-
 
 private fun formatTimestamp(timestamp: Long): String {
     if (timestamp <= 0L) return ""
@@ -12119,203 +11180,6 @@ private fun ExportCanvasDialogHost(
 // toolbar; this commit brings the sheet back.
 
 
-/**
- * Always-expanded bottom-right action panel. All actions remain available
- * while the canvas chrome is visible; idle time and long presses do not
- * collapse the panel. Tapping the bottom cell still runs auto-layout.
- */
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
-@Composable
-private fun BoxScope.BottomRightActionPanel(
-    onAction: (PockRefAction) -> Unit,
-    onSaveScene: () -> Unit,
-    onExportCanvas: () -> Unit,
-    bottomInset: Dp = Dimens.CornerInset,
-    settingsOpen: Boolean = false,
-    layersOpen: Boolean = false,
-    showLayerButton: Boolean = false,
-    onOpenLayers: () -> Unit = {},
-) {
-    GlassSurface(
-        modifier = Modifier
-            .align(Alignment.BottomEnd)
-            .padding(end = Dimens.CornerInset, bottom = bottomInset),
-        shape = RoundedCornerShape(Dimens.ChromeCornerRadius),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        // V_NOW (2026-06-08): 1dp outlineVariant@40% border
-        // matching the bottom-sheet chrome so the bottom-right
-        // expanded panel reads as the same "outlined chrome
-        // surface" family. Without the border, the panel is a
-        // flat surface tint (ChromeSurfaceAlpha) on the canvas
-        // — the panel and its individual list-item buttons
-        // visually merge into the canvas background on light
-        // presets (the user reported this same issue for the
-        // top toolbar / global-lock / FAB and asked for the
-        // 1dp border to be added everywhere consistently).
-        border = androidx.compose.foundation.BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant
-                .copy(alpha = 0.4f),
-        ),
-    ) {
-        Column(
-            modifier = Modifier.verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.End,
-        ) {
-            Column {
-                BottomPanelListItem(
-                    icon = Icons.Outlined.Brush,
-                    contentDescription = "标记",
-                    onClick = {
-                        onAction(PockRefAction.SetMarkupModeActive(true))
-                    },
-                )
-                if (showLayerButton) {
-                    BottomPanelListItem(
-                        icon = Icons.Outlined.Layers,
-                        contentDescription = "打开图层窗口",
-                        tint = if (layersOpen) MaterialTheme.colorScheme.primary else null,
-                        onClick = onOpenLayers,
-                    )
-                }
-                // The same settings button opens and closes the non-modal popup.
-                BottomPanelListItem(
-                    icon = Icons.Outlined.Settings,
-                    contentDescription = "Settings",
-                    tint = if (settingsOpen) MaterialTheme.colorScheme.primary else null,
-                    onClick = {
-                        onAction(PockRefAction.SetSettingsSheetOpen(!settingsOpen))
-                    },
-                )
-                // 4. Export canvas — export the entire
-                //    canvas as a single PNG with
-                //    transparent background.
-                BottomPanelListItem(
-                    icon = Icons.Outlined.Image,
-                    contentDescription = "Export canvas",
-                    onClick = {
-                        onExportCanvas()
-                    },
-                )
-                BottomPanelListItem(
-                    icon = Icons.Outlined.Save,
-                    contentDescription = "Save scene",
-                    onClick = {
-                        onSaveScene()
-                    },
-                )
-            }
-            BottomPanelListItem(
-                icon = Icons.Outlined.AutoFixHigh,
-                contentDescription = "一键排版",
-                onClick = { onAction(PockRefAction.ExecuteAutoLayout) },
-            )
-        }
-    }
-}
-
-/**
- * Single icon-only cell for [BottomRightActionPanel], sized
- * [Dimens.BottomPanelChromeSize] × [Dimens.BottomPanelChromeSize]
- * (V_NOW 2026-06-10: was incorrectly documented as
- * [Dimens.TopToolbarHeight] — that token is for the top toolbar
- * itself; the bottom-right cells use a different token. With
- * TopToolbarHeight bumped to 48dp to match BottomPanelChromeSize
- * the two values now happen to be equal, but they remain
- * distinct semantic tokens).
- */
-@Composable
-private fun BottomPanelListItem(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
-    tint: Color? = null,
-) {
-    Box(
-        modifier = Modifier
-            .size(Dimens.BottomPanelChromeSize)
-            .studioAction(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            modifier = Modifier.size(Dimens.ToolbarIcon),
-            tint = tint ?: MaterialTheme.colorScheme.onSurface,
-        )
-    }
-}
-
-
-// V_NOW (2026-06-10 user spec "全局锁定按钮长按触发
-// 冻结模式,按钮变红色;点击或长按红色全局锁定按钮
-// 解锁"): the global-lock toggle is now a TWO-AXIS
-// [combinedClickable] rather than a single tap, and
-// its visual branches on a three-state machine.
-//
-// State machine — single source of truth
-// ([state.lockCanvasFrozen] / [state.globalImageLock]):
-//   - OFF  : [LockOpen] icon, frosted surface,
-//            [onSurface] tint — the same look the
-//            button had pre-this-change.
-//   - SOFT : [Lock] icon, [primaryContainer] bg +
-//            [onPrimaryContainer] tint — the M3
-//            filled-toggle pair already in place
-//            since the "激活改成是和其他按钮一样是蓝色"
-//            revision. Reads as "engaged feature".
-//   - HARD : [Lock] icon, [errorContainer] bg +
-//            [onErrorContainer] tint — the M3
-//            error-color filled-toggle pair,
-//            deliberately distinct from SOFT's cyan
-//            so the user can tell at a glance "this
-//            is the panic-stop mode, not the normal
-//            lock".
-//
-// Click behaviour in each state:
-//   - OFF  → click engages SOFT (existing reducer).
-//   - SOFT → click disengages back to OFF.
-//   - HARD → click exits HARD but preserves SOFT
-//            (so the user steps from frozen-back-to-
-//            soft in one tap — per the user's
-//            "点击红色按钮解锁到蓝色" spec).
-//
-// Long-press behaviour:
-//   - OFF  → long-press engages HARD directly (and
-//            HARD's reducer also engages SOFT, so the
-//            button ends up in HARD state).
-//   - SOFT → long-press escalates to HARD (reducer
-//            already couples frozen-on ↔ soft-on).
-//   - HARD → long-press exits to OFF entirely
-//            (per the user's "长按红色按钮解锁" spec).
-//            We dispatch [ToggleGlobalImageLock] AFTER
-//            [ToggleLockCanvasFrozen] because the
-//            frozen-OFF branch of the reducer
-//            intentionally does NOT touch
-//            [globalImageLock] (so a user who wants
-//            "soft lock after stepping out of hard
-//            mode" isn't silently reset). For the
-//            explicit "stop everything" gesture, we
-//            want both flags off.
-//
-// Chrome tokens — identical to the original
-// single-tap button, only the dispatch path
-// changes:
-//   - 48dp square [Dimens.BottomPanelChromeSize]
-//   - 12dp [Dimens.ChromeCornerRadius] rounded
-//   - 1dp outlineVariant@40% border (or error@40%
-//     in HARD state)
-//   - [surface]@0.92 frosted base
-//   - 6dp [Dimens.FabElevation] (inherited from
-//     Box context; not asserted here — the
-//     surrounding chrome system applies the
-//     elevation via the host layout, same as the
-//     pre-refactor version).
-//
-// The @OptIn(ExperimentalFoundationApi::class) is
-// hoisted to the function declaration so it covers
-// [combinedClickable] inside the [Modifier] chain
-// without needing per-call suppression.
 @Composable
 private fun BoxScope.MarkupVisibilityButton(
     visible: Boolean,
@@ -12375,130 +11239,53 @@ private fun BoxScope.GlobalLockButton(
     onAction: (PockRefAction) -> Unit,
     statusBarTopDp: androidx.compose.ui.unit.Dp,
 ) {
-    val lockInteractionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    val isLockHovered by lockInteractionSource.collectIsHoveredAsState()
-    val isLockPressed by lockInteractionSource.collectIsPressedAsState()
-    // V_NOW (2026-06-10 #1 long-press freeze not firing):
-    // wrap [state] in a `rememberUpdatedState` so the
-    // long-lived [pointerInput(Unit)] lambda body reads
-    // the *current* `state` on every tap / long-press,
-    // not the value captured at first composition. Without
-    // this wrapper, the lambda is only created once
-    // (key = Unit) and the `state.lockCanvasFrozen` /
-    // `state.globalImageLock` branches it consults never
-    // update — so the second time the user toggles the
-    // button, the dispatcher can read a stale "not
-    // frozen" and behave as if it were the first press.
-    val currentStateRef = rememberUpdatedState(state)
-    val lockStateLayer = when {
-        isLockPressed -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-        isLockHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-        else -> Color.Transparent
+    val frozen = state.lockCanvasFrozen
+    val locked = state.globalImageLock
+    val background by androidx.compose.animation.animateColorAsState(
+        when {
+            frozen -> Color(0xFFFFB642)
+            locked -> Color(0xFFFFE8B9)
+            else -> CanvasToolColors.surface
+        }, tween(200), label = "global lock",
+    )
+    var showStatus by remember { mutableStateOf(false) }
+    LaunchedEffect(frozen, locked) {
+        showStatus = frozen || locked
+        delay(1200)
+        showStatus = false
     }
-    Box(
-        modifier = Modifier
-            .align(Alignment.TopEnd)
-            .padding(
-                top = statusBarTopDp + Dimens.CornerInset,
-                end = Dimens.CornerInset,
-            )
-            .size(Dimens.BottomPanelChromeSize)
-            .border(
-                width = 1.dp,
-                color = if (state.lockCanvasFrozen) {
-                    MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
-                } else {
-                    MaterialTheme.colorScheme.outlineVariant
-                        .copy(alpha = 0.4f)
-                },
-                shape = RoundedCornerShape(Dimens.ChromeCornerRadius),
-            )
-            .glassMaterial(RoundedCornerShape(Dimens.ChromeCornerRadius))
-            .background(
-                color = when {
-                    state.lockCanvasFrozen ->
-                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f)
-                    state.globalImageLock ->
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                    else -> Color.Transparent
-                },
-                shape = RoundedCornerShape(Dimens.ChromeCornerRadius),
-            )
-            .background(
-                color = lockStateLayer,
-                shape = RoundedCornerShape(Dimens.ChromeCornerRadius),
-            )
-            // V_NOW: replaced combinedClickable with
-            // clickable + pointerInput(detectTapGestures).
-            // combinedClickable's onLongClick was not
-            // firing reliably on device — the 500ms
-            // threshold was being consumed by the
-            // parent BoxWithConstraints' gesture system
-            // or by the underlying PockRefCanvas
-            // pointerInput. detectTapGestures runs
-            // directly in the pointer event stream and
-            // is more reliable for long-press detection.
-            .clickable(
-                interactionSource = lockInteractionSource,
-                indication = null,
-            ) {
-                // no-op: tap is handled by detectTapGestures
-                // below. This clickable exists only to
-                // provide hover/press interaction state
-                // and accessibility semantics.
-            }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onLongPress = {
-                        val s = currentStateRef.value
-                        if (s.lockCanvasFrozen) {
-                            onAction(PockRefAction.ToggleLockCanvasFrozen)
-                            onAction(PockRefAction.ToggleGlobalImageLock)
-                        } else {
-                            onAction(PockRefAction.ToggleLockCanvasFrozen)
-                        }
-                    },
-                    onTap = {
-                        val s = currentStateRef.value
-                        if (s.lockCanvasFrozen) {
-                            onAction(PockRefAction.ToggleLockCanvasFrozen)
-                        } else {
-                            onAction(PockRefAction.ToggleGlobalImageLock)
-                        }
-                    },
-                )
-            },
-        contentAlignment = Alignment.Center,
+    Row(
+        Modifier.align(Alignment.TopEnd)
+            .padding(top = statusBarTopDp + Dimens.CornerInset, end = Dimens.CornerInset),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = if (state.globalImageLock || state.lockCanvasFrozen) {
-                androidx.compose.material.icons.Icons.Outlined.Lock
-            } else {
-                androidx.compose.material.icons.Icons.Outlined.LockOpen
-            },
-            contentDescription = when {
-                state.lockCanvasFrozen ->
-                    "画布已冻结,点按退到软锁,长按完全解锁"
-                state.globalImageLock ->
-                    "全局图片已锁定,点击解锁"
-                else ->
-                    "全局图片未锁定,点击锁定全部图片,长按进入冻结模式"
-            },
-            modifier = Modifier.size(Dimens.ToolbarIcon),
-            // Icon tint follows the same three-state
-            // branch as the background so WCAG contrast
-            // pairs stay intact:
-            //   - OFF → onSurface on frosted
-            //   - SOFT → onPrimaryContainer
-            //   - HARD → onErrorContainer
-            tint = when {
-                state.lockCanvasFrozen ->
-                    MaterialTheme.colorScheme.error
-                state.globalImageLock ->
-                    MaterialTheme.colorScheme.primary
-                else ->
-                    MaterialTheme.colorScheme.onSurface
-            },
-        )
+        AnimatedVisibility(showStatus && (locked || frozen), enter = fadeIn(), exit = fadeOut()) {
+            CanvasToolSurface(Modifier.padding(end = 8.dp)) {
+                Text(if (frozen) "画布已冻结" else "图片已锁定", Modifier.padding(12.dp))
+            }
+        }
+        CanvasToolSurface(color = background) {
+            CanvasToolButton(
+                icon = when {
+                    frozen -> CanvasToolIcons.Frozen
+                    locked -> Icons.Rounded.Lock
+                    else -> Icons.Outlined.LockOpen
+                },
+                label = when {
+                    frozen -> "画布已冻结，点按退到图片锁定，长按完全解锁"
+                    locked -> "点击解锁图片，长按冻结画布"
+                    else -> "点击锁定全部图片，长按冻结画布"
+                },
+                modifier = Modifier.padding(4.dp),
+                tint = if (frozen || locked) Color(0xFF684000) else CanvasToolColors.foreground,
+                onClick = {
+                    onAction(if (frozen) PockRefAction.ToggleLockCanvasFrozen else PockRefAction.ToggleGlobalImageLock)
+                },
+                onLongClick = {
+                    onAction(PockRefAction.ToggleLockCanvasFrozen)
+                    if (frozen) onAction(PockRefAction.ToggleGlobalImageLock)
+                },
+            )
+        }
     }
 }

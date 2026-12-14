@@ -325,6 +325,13 @@ class PockRefViewModelBatch(private val mainVm: PockRefViewModel) {
         fitToScreen(mainVm._uiState.value.images)
     }
 
+    // Menu fitting is idempotent, including for one locked or already focused image.
+    fun fitSelectionToScreen() {
+        val state = mainVm._uiState.value
+        val selected = state.images.filter { it.id in state.selectedImageIds }
+        if (selected.isNotEmpty()) fitToScreen(selected)
+    }
+
     fun focusSelection() {
         val state = mainVm._uiState.value
         val selected = state.images.filter { it.id in state.selectedImageIds }

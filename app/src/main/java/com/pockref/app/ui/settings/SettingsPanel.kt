@@ -2,6 +2,8 @@ package com.pockref.app.ui.settings
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
@@ -26,7 +28,7 @@ internal fun BoxScope.SettingsPanel(
     state: PockRefUiState,
     onAction: (PockRefAction) -> Unit,
     onChooseDefaultSaveDirectory: () -> Unit,
-    panelWidth: Dp = 360.dp,
+    panelWidth: Dp = Dimens.CanvasSidePanelWidth,
     topInset: Dp = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() } + Dimens.CornerInset,
     bottomInset: Dp = Dimens.CornerInset,
 ) {
@@ -66,8 +68,22 @@ internal fun SettingsSheetHeader(modifier: Modifier = Modifier) {
         modifier = modifier.fillMaxWidth().height(56.dp)
             .padding(start = 16.dp, end = 4.dp).testTag("settings_header"),
     ) {
-        Icon(Icons.Outlined.Settings, contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .background(
+                    MaterialTheme.colorScheme.primaryContainer,
+                    RoundedCornerShape(Dimens.ButtonCornerRadius),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Outlined.Settings,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
         Text("设置", style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(start = 10.dp).weight(1f))
         TextButton(onClick = { showShortcuts = true }) { Text("键盘快捷键") }

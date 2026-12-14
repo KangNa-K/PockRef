@@ -67,7 +67,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.CanvasLayersChrome(
     state: PockRefUiState,
     onAction: (PockRefAction) -> Unit,
     imageDecoder: SceneImageDecoder?,
-    panelWidth: Dp = 360.dp,
+    panelWidth: Dp = Dimens.CanvasSidePanelWidth,
     topInset: Dp = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() } + Dimens.CornerInset,
     bottomInset: Dp = Dimens.CornerInset,
     expandedOverride: Boolean? = null,
@@ -104,12 +104,22 @@ internal fun androidx.compose.foundation.layout.BoxScope.CanvasLayersChrome(
                             .padding(start = 16.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Layers,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.primaryContainer,
+                                    RoundedCornerShape(Dimens.ButtonCornerRadius),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Layers,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                         Text(
                             text = "图层",
                             style = MaterialTheme.typography.titleMedium,

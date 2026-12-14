@@ -20,6 +20,7 @@ import com.pockref.app.model.SettingsTab
 sealed interface PockRefAction {
     data object ResetView : PockRefAction
     data object FitToScreen : PockRefAction
+    data object FitSelectionToScreen : PockRefAction
     data object SelectAllImages : PockRefAction
     data object FocusSelection : PockRefAction
     data class FocusAdjacent(val forward: Boolean) : PockRefAction

@@ -60,7 +60,10 @@ internal fun BoxScope.CanvasChromePopup(
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 tonalElevation = Dimens.ToolbarElevation,
                 shadowElevation = 0.dp,
-                border = BorderStroke(Dimens.ChromeBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+                border = BorderStroke(
+                    Dimens.ChromeBorderWidth,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.88f),
+                ),
             ) {
                 GlassPanelTheme(content)
             }
@@ -74,7 +77,7 @@ internal fun BoxScope.CanvasSidePopup(
     visible: Boolean,
     title: String,
     modifier: Modifier = Modifier,
-    panelWidth: Dp = 360.dp,
+    panelWidth: Dp = Dimens.CanvasSidePanelWidth,
     topInset: Dp = with(LocalDensity.current) {
         WindowInsets.statusBars.getTop(this).toDp()
     } + Dimens.CornerInset,

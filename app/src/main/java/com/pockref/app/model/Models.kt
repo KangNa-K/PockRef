@@ -709,7 +709,7 @@ enum class BackgroundPreset(@StringRes val labelRes: Int, val color: Color) {
     DarkGrey(R.string.bg_dark_grey, Color(0xFF111111)),
     Black(R.string.bg_black, Color(0xFF000000)),
     White(R.string.bg_white, Color(0xFFFFFFFF)),
-    LightGrey(R.string.bg_light_grey, Color(0xFFEEEEEE)),
+    LightGrey(R.string.bg_light_grey, Color(0xFFF1F2F4)),
     Canvas(R.string.bg_canvas, Color(0xFFE8DCC4)),
     Mint(R.string.bg_mint, Color(0xFFB0E0D0)),
     Sky(R.string.bg_sky, Color(0xFFB0D8E8)),
@@ -729,7 +729,7 @@ enum class BackgroundPreset(@StringRes val labelRes: Int, val color: Color) {
             return Custom
         }
 
-        val DefaultPreset: BackgroundPreset = White
+        val DefaultPreset: BackgroundPreset = LightGrey
     }
 }
 
