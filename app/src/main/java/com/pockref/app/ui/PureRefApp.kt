@@ -2586,7 +2586,7 @@ private fun TopToolbar(
                 CanvasToolButton(
                     icon = CanvasToolIcons.Import,
                     label = "导入图像",
-                    active = true,
+                    active = importSourceMenuOpen,
                     onClick = { onImportSourceMenuOpenChange(!importSourceMenuOpen) },
                 )
                 if (showHistory) {
