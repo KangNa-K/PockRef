@@ -1148,6 +1148,13 @@ internal fun PockRefApp(
     // folder so every selected item can be copied with its own source MIME
     // and filename. The canvas path creates one PNG document.
     var pendingSelectedCanvasImageIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    val exportWholeCanvas: () -> Unit = {
+        if (state.importSourceMenuOpen) {
+            onAction(PockRefAction.SetImportSourceMenuOpen(false))
+        }
+        pendingSelectedCanvasImageIds = emptyList()
+        onAction(PockRefAction.ExportCanvas)
+    }
     val exportSelectedCanvasLauncher = rememberLauncherForActivityResult(CreateDocumentWithInitialUri()) { uri ->
         uri?.let {
             val imageIds = pendingSelectedCanvasImageIds.toSet()
@@ -1565,11 +1572,7 @@ internal fun PockRefApp(
                             onAction(action)
                         },
                         onSaveScene = onSaveScene,
-                        onGallery = {
-                            onAction(PockRefAction.SetImportSourceMenuOpen(false))
-                            galleryOpen = true
-                        },
-                        galleryOpen = galleryOpen,
+                        onExportCanvas = exportWholeCanvas,
                         settingsOpen = state.settingsSheetOpen,
                         layersOpen = layerPanelExpanded,
                         showLayerButton = chromePolicy.showLayerPanel,
@@ -1630,10 +1633,7 @@ internal fun PockRefApp(
                     onPickFiles = onImport,
                     onOpenScene = onOpenScene,
                     onSaveScene = onSaveScene,
-                    onExportCanvas = {
-                        pendingSelectedCanvasImageIds = emptyList()
-                        onAction(PockRefAction.ExportCanvas)
-                    },
+                    onExportCanvas = exportWholeCanvas,
                     onEnterFloatingWindow = onEnterFloatingWindow,
                     showFloatingWindowButton = showFloatingWindowButton,
                     onTakePhoto = {
@@ -2898,8 +2898,11 @@ internal fun SelectionBottomSheet(
             Dimens.MinTouchTarget * actionGroups.sumOf { it.size }
         val endInset = Dimens.CornerInset + when {
             panelInset > 0.dp -> panelInset
-            maxWidth >= 960.dp -> minOf(mapInset, (maxWidth - startInset - Dimens.CornerInset - inlineWidth).coerceAtLeast(0.dp))
-            else -> selectionRailInset(maxWidth, maxHeight)
+            maxWidth >= 960.dp -> {
+                val spareWidth = maxWidth - startInset - Dimens.CornerInset - inlineWidth
+                maxOf(selectionRailInset, minOf(mapInset, spareWidth))
+            }
+            else -> selectionRailInset
         }
         val availableToolbarWidth = (maxWidth - startInset - endInset).coerceAtLeast(0.dp)
         val posterizeWidth = 240.dp * LocalDensity.current.fontScale
@@ -10832,14 +10835,14 @@ private fun MarkupModeBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        GlassSurface(shape = RoundedCornerShape(Dimens.ChromeCornerRadius)) {
+        CanvasToolSurface {
             ToolbarIconButton(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = "不保存退出标记",
                 onClick = onCancel,
             )
         }
-        GlassSurface(shape = RoundedCornerShape(Dimens.ChromeCornerRadius)) {
+        CanvasToolSurface {
             ToolbarIconButton(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = "完成标记",
@@ -11187,15 +11190,7 @@ private fun BoxScope.MarkupVisibilityButton(
     onToggle: () -> Unit,
     statusBarTopDp: Dp,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isHovered by interactionSource.collectIsHoveredAsState()
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val stateLayer = when {
-        isPressed -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-        isHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-        else -> Color.Transparent
-    }
-    Box(
+    CanvasToolSurface(
         modifier = Modifier
             .align(Alignment.TopEnd)
             .padding(
@@ -11205,30 +11200,13 @@ private fun BoxScope.MarkupVisibilityButton(
                     0.dp
                 },
                 end = Dimens.CornerInset,
-            )
-            .size(Dimens.BottomPanelChromeSize)
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                shape = RoundedCornerShape(Dimens.ChromeCornerRadius),
-            )
-            .glassMaterial(RoundedCornerShape(Dimens.ChromeCornerRadius))
-            .background(
-                color = stateLayer,
-                shape = RoundedCornerShape(Dimens.ChromeCornerRadius),
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onToggle,
             ),
-        contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = if (visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-            contentDescription = if (visible) "隐藏标记" else "显示标记",
-            modifier = Modifier.size(Dimens.ToolbarIcon),
-            tint = MaterialTheme.colorScheme.onSurface,
+        CanvasToolButton(
+            icon = if (visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+            label = if (visible) "隐藏标记" else "显示标记",
+            modifier = Modifier.padding(4.dp),
+            onClick = onToggle,
         )
     }
 }

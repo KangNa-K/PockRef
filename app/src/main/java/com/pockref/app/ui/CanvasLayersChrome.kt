@@ -95,6 +95,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.CanvasLayersChrome(
             topInset = topInset,
             bottomInset = bottomInset,
             title = "图层窗口",
+            onDismissRequest = { setExpanded(false) },
         ) {
                 Column {
                     Row(

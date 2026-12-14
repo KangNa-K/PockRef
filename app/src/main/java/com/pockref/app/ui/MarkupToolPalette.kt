@@ -102,8 +102,7 @@ internal fun MarkupToolPalette(
                 }
             }
         }
-        GlassSurface(modifier = Modifier.testTag("markup-tool-dock"),
-            shape = RoundedCornerShape(Dimens.ChromeCornerRadius)) {
+        CanvasToolSurface(Modifier.testTag("markup-tool-dock")) {
             Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.horizontalScroll(rememberScrollState()),
@@ -155,8 +154,7 @@ internal fun MarkupSelectionActions(
     modifier: Modifier = Modifier,
 ) {
     if (state.markupSelection.isEmpty()) return
-    GlassSurface(modifier = modifier.testTag("markup-selection-actions"),
-        shape = RoundedCornerShape(Dimens.ChromeCornerRadius)) {
+    CanvasToolSurface(modifier.testTag("markup-selection-actions")) {
         Column(Modifier.padding(4.dp).semantics {
             contentDescription = "已选 ${state.markupSelection.size} 项"
         }, horizontalAlignment = Alignment.CenterHorizontally) {

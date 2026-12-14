@@ -2,11 +2,11 @@ package com.pockref.app.ui
 
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -28,6 +28,7 @@ internal fun BoxScope.CanvasChromePopup(
     endInset: Dp = Dimens.CornerInset,
     topInset: Dp? = null,
     bottomInset: Dp = Dimens.CornerInset,
+    onDismissRequest: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -41,6 +42,17 @@ internal fun BoxScope.CanvasChromePopup(
         }
         val distance = with(LocalDensity.current) { 8.dp.roundToPx() } *
             if (alignment == Alignment.BottomEnd) 1 else -1
+        if (visible && onDismissRequest != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                        onClick = onDismissRequest,
+                    ),
+            )
+        }
         AnimatedVisibility(
             visible = visible,
             modifier = Modifier.align(alignment).padding(
@@ -51,19 +63,9 @@ internal fun BoxScope.CanvasChromePopup(
             exit = fadeOut(tween(StudioMotion.Exit)) +
                 slideOutHorizontally(tween(StudioMotion.Exit, easing = StudioMotion.EaseOut)) { distance },
         ) {
-            GlassSurface(
+            CanvasToolSurface(
                 modifier = modifier.width(panelWidth).height(panelHeight)
                     .semantics { paneTitle = title },
-                role = GlassRole.Popup,
-                shape = RoundedCornerShape(Dimens.PanelCornerRadius),
-                color = MaterialTheme.colorScheme.surface,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                tonalElevation = Dimens.ToolbarElevation,
-                shadowElevation = 0.dp,
-                border = BorderStroke(
-                    Dimens.ChromeBorderWidth,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.88f),
-                ),
             ) {
                 GlassPanelTheme(content)
             }
@@ -82,6 +84,7 @@ internal fun BoxScope.CanvasSidePopup(
         WindowInsets.statusBars.getTop(this).toDp()
     } + Dimens.CornerInset,
     bottomInset: Dp = Dimens.CornerInset,
+    onDismissRequest: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     CanvasChromePopup(
@@ -93,6 +96,7 @@ internal fun BoxScope.CanvasSidePopup(
         modifier = modifier,
         topInset = topInset,
         bottomInset = bottomInset,
+        onDismissRequest = onDismissRequest,
         content = content,
     )
 }

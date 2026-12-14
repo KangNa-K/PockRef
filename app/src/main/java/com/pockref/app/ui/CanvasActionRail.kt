@@ -17,8 +17,7 @@ import com.pockref.app.ui.theme.Dimens
 internal fun BoxScope.CanvasActionRail(
     onAction: (PockRefAction) -> Unit,
     onSaveScene: () -> Unit,
-    onGallery: () -> Unit,
-    galleryOpen: Boolean,
+    onExportCanvas: () -> Unit,
     settingsOpen: Boolean,
     layersOpen: Boolean,
     showLayerButton: Boolean,
@@ -29,7 +28,7 @@ internal fun BoxScope.CanvasActionRail(
     val clearance = Dimens.CornerInset + Dimens.TopToolbarHeight + 8.dp
     val topInset = statusBarTop + clearance + if (hasMarkup) Dimens.BottomPanelChromeSize + 8.dp else 0.dp
     BoxWithConstraints(
-        Modifier.align(Alignment.CenterEnd).navigationBarsPadding()
+        Modifier.fillMaxSize().navigationBarsPadding()
             .padding(end = Dimens.CornerInset),
     ) {
         val spare = (maxHeight - Dimens.BottomPanelChromeSize).coerceAtLeast(0.dp)
@@ -40,20 +39,22 @@ internal fun BoxScope.CanvasActionRail(
                 onAction(PockRefAction.SetMarkupModeActive(true))
             })
             if (showLayerButton) add(SheetActionSpec(Icons.Outlined.Layers, "图层", layersOpen, onClick = onOpenLayers))
-            add(SheetActionSpec(Icons.Outlined.PhotoLibrary, "图片库", galleryOpen, onClick = onGallery))
+            add(SheetActionSpec(CanvasToolIcons.Export, "导出画布", false, onClick = onExportCanvas))
             add(SheetActionSpec(Icons.Outlined.Save, "保存画布", false, onClick = onSaveScene))
             add(SheetActionSpec(Icons.Outlined.Settings, "设置", settingsOpen) {
                 onAction(PockRefAction.SetSettingsSheetOpen(!settingsOpen))
             })
         }
         val gap = 10.dp
-        val room = maxHeight - top - bottom - Dimens.BottomPanelChromeSize - gap - 8.dp
-        val fits = room >= Dimens.MinTouchTarget * tools.size + 13.dp
-        val count = if (fits) tools.size else ((room / Dimens.MinTouchTarget).toInt() - 1).coerceAtLeast(0)
+        val fullRailHeight = Dimens.MinTouchTarget * tools.size + 13.dp + 8.dp
+        val detached = maxHeight - topInset - clearance >= fullRailHeight
+        val arrangeSpace = if (detached) 0.dp else Dimens.BottomPanelChromeSize + gap
+        val room = maxHeight - top - bottom - arrangeSpace - 8.dp
+        val count = if (detached) tools.size else ((room / Dimens.MinTouchTarget).toInt() - 1).coerceAtLeast(0)
         // Keep both end shadows inside the scroll clip, using the existing clearance.
         val shadowInset = minOf(8.dp, top, bottom)
         Column(
-            Modifier
+            Modifier.align(Alignment.CenterEnd)
                 .padding(top = top - shadowInset, bottom = bottom - shadowInset)
                 .verticalScroll(rememberScrollState())
                 .padding(vertical = shadowInset),
@@ -62,21 +63,31 @@ internal fun BoxScope.CanvasActionRail(
             CanvasToolSurface {
                 Column(Modifier.width(Dimens.BottomPanelChromeSize).padding(4.dp)) {
                     tools.take(count).forEachIndexed { index, tool ->
-                        if (fits && index == tools.size - 2) {
+                        if (detached && index == tools.size - 2) {
                             HorizontalDivider(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), color = CanvasToolColors.border)
                         }
                         CanvasToolButton(tool.icon, tool.label, tool.onClick, active = tool.active)
                     }
-                    if (!fits) MoreActions(tools.drop(count))
+                    if (!detached) MoreActions(tools.drop(count))
                 }
             }
-            CanvasToolSurface(color = CanvasToolColors.selected) {
-                CanvasToolButton(
-                    CanvasToolIcons.Arrange, "一键排版",
-                    onClick = { onAction(PockRefAction.ExecuteAutoLayout) },
-                    modifier = Modifier.padding(4.dp), tint = CanvasToolColors.accent,
-                )
-            }
+            if (!detached) ArrangeButton(onAction)
         }
+        if (detached) {
+            ArrangeButton(onAction, Modifier.align(Alignment.BottomEnd).padding(bottom = Dimens.CornerInset))
+        }
+    }
+}
+
+@Composable
+private fun ArrangeButton(onAction: (PockRefAction) -> Unit, modifier: Modifier = Modifier) {
+    CanvasToolSurface(modifier, color = CanvasToolColors.selected) {
+        CanvasToolButton(
+            CanvasToolIcons.Arrange, "一键排版",
+            onClick = { onAction(PockRefAction.ExecuteAutoLayout) },
+            modifier = Modifier.padding(4.dp),
+            tint = CanvasToolColors.accent,
+            showLabelOnLongPress = true,
+        )
     }
 }

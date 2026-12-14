@@ -66,7 +66,7 @@ object Dimens {
     // Visual hierarchy via Material 3 tonalElevation. FAB is the
     // most tappable thing on screen, so it gets the most elevation.
     val FabElevation = 6.dp
-    val ToolbarElevation = 3.dp
+    val ToolbarElevation = 1.dp
     val MinimapElevation = 1.dp
 
     /**

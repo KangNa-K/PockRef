@@ -66,6 +66,7 @@ internal fun CanvasToolButton(
     enabled: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     tint: Color = Color.Unspecified,
+    showLabelOnLongPress: Boolean = false,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -82,6 +83,13 @@ internal fun CanvasToolButton(
         else -> Color.Transparent
     }, tween(100), label = "tool background")
     val scale by animateFloatAsState(if (pressed) .94f else 1f, tween(100), label = "tool press")
+    var longPressLabel by remember { mutableStateOf(false) }
+    if (longPressLabel) {
+        LaunchedEffect(Unit) {
+            delay(1500)
+            longPressLabel = false
+        }
+    }
     var motion by remember { mutableIntStateOf(0) }
     Box(
         modifier.size(Dimens.MinTouchTarget)
@@ -97,7 +105,8 @@ internal fun CanvasToolButton(
             }
             .combinedClickable(
                 interactionSource = interaction, indication = null, enabled = enabled,
-                role = Role.Button, onClick = onClick, onLongClick = onLongClick,
+                role = Role.Button, onClick = onClick,
+                onLongClick = if (showLabelOnLongPress) ({ longPressLabel = true }) else onLongClick,
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -105,13 +114,13 @@ internal fun CanvasToolButton(
             scaleX = scale
             scaleY = scale
         }, tint = if (enabled) foreground else foreground.copy(alpha = .32f))
-        if (hovered && !pressed) key(motion, label) {
+        if (longPressLabel || (hovered && !pressed)) key(motion, label) {
             var show by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) {
                 delay(400)
                 show = true
             }
-            if (show) {
+            if (longPressLabel || show) {
                 val offset = with(androidx.compose.ui.platform.LocalDensity.current) { 40.dp.roundToPx() }
                 Popup(Alignment.TopCenter, IntOffset(0, -offset)) {
                     Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.inverseSurface,

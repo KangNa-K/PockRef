@@ -40,6 +40,7 @@ internal fun BoxScope.SettingsPanel(
         modifier = Modifier.testTag("settings_panel"),
         topInset = topInset,
         bottomInset = bottomInset,
+        onDismissRequest = onDismiss,
     ) {
         Column(Modifier.fillMaxSize()) {
             SettingsSheetHeader()
