@@ -2,20 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!--
-        PockRef Android 通过 Storage Access Framework (SAF) 访问用户文件,
-        严格来说无需声明读写权限 — 但为了让应用在 Android 13/14 上更好地
-        表达意图,以及为未来切换到 MediaStore PhotoPicker 预留空间,加上
-        下列声明。READ_MEDIA_* 不会触发运行时弹窗,仅在应用实际调用
-        MediaStore API 时才会被检查。
-    -->
-
-    <!-- Android 13+ (API 33+) 媒体读取 -->
+    <!-- 最近添加视图按需申请图片读取权限。系统选图入口无需申请。 -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <!-- Android 14+ (API 34+) 用户选择的媒体,PhotoPicker 自动使用 -->
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
 
-    <!-- 旧版本兼容:API <= 32 仍可使用 READ_EXTERNAL_STORAGE 走 SAF 选择路径 -->
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />

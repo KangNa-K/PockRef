@@ -681,21 +681,29 @@ internal fun PockRefApp(
     // resolve content URIs and clean up orphan temp files
     // when the user cancels the camera.
     val context = androidx.compose.ui.platform.LocalContext.current
-    // V_NOW (2026-06-10 #2 import popup): gallery picker.
-    // [PickMultipleVisualMedia] is the Android 13+
-    // PhotoPicker API (auto-fallback to SAF on older
-    // Android versions). Bounded at 32 items — matches
-    // the multi-select workflow the existing
-    // [OpenMultipleDocuments] launcher offers, so users
-    // can pull in a whole reference sheet in one tap.
-    // [PickVisualMediaRequest.ImageOnly] restricts the
-    // picker to image MIME so we never receive a stray
-    // video/PDF that the SAF list-mode picker might
-    // surface.
+    var galleryOpen by rememberSaveable { mutableStateOf(false) }
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        PickMultipleVisualMedia(maxItems = 32),
+        PickMultipleVisualMedia(maxItems = GalleryLimit),
     ) { uris ->
         if (uris.isNotEmpty()) onAction(PockRefAction.ImportImages(uris))
+    }
+
+    if (galleryOpen && state.isCanvasOpen) {
+        RecentImagesDialog(
+            onDismiss = { galleryOpen = false },
+            onImport = { uris ->
+                galleryOpen = false
+                onAction(PockRefAction.ImportImages(uris))
+            },
+            onSystemPicker = {
+                galleryOpen = false
+                photoPickerLauncher.launch(
+                    androidx.activity.result.PickVisualMediaRequest(
+                        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                    )
+                )
+            },
+        )
     }
 
     // Camera capture launcher. Uses ACTION_IMAGE_CAPTURE with a
@@ -1666,36 +1674,7 @@ internal fun PockRefApp(
                     onImportSourceMenuOpenChange = {
                         onAction(PockRefAction.SetImportSourceMenuOpen(it))
                     },
-                    // V_NOW (2026-06-10 #2 import popup user spec
-                    // "顶栏 import 按钮 tap 后弹 3 选项 popup:
-                    // 相册 / 剪贴板 / 文件"): the [+] import
-                    // button now opens a transient in-toolbar
-                    // popup (sibling [AnimatedVisibility] in
-                    // the toolbar Surface, mirroring the
-                    // recent-files popup) instead of going
-                    // straight to the SAF picker. Three
-                    // options — gallery
-                    // ([photoPickerLauncher] = Android 13+
-                    // PhotoPicker, auto-fallback to SAF on
-                    // older), clipboard
-                    // ([onImportFromClipboard] =
-                    // ClipboardManager read), and files
-                    // ([onImport] = the existing SAF
-                    // [OpenMultipleDocuments] path). Empty-
-                    // canvas state still has its own
-                    // [EmptyCanvasState] import button that calls
-                    // [onImport] directly (intentionally NOT
-                    // routed through the dropdown — a popup
-                    // anchored to the top toolbar would jump to a
-                    // screen corner when the user taps a button
-                    // in the canvas center).
-                    onPickGallery = {
-                        photoPickerLauncher.launch(
-                            androidx.activity.result.PickVisualMediaRequest(
-                                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
-                            ),
-                        )
-                    },
+                    onPickGallery = { galleryOpen = true },
                     onPickClipboard = onImportFromClipboard,
                     onPickFiles = onImport,
                     onOpenScene = onOpenScene,
