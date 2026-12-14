@@ -1,9 +1,9 @@
 {
-  "versionCode": 64,
-  "versionName": "2.6.4",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/882255467",
-  "sha256": "358f830a886af57ab23fda805a363b43c592f36a71ebcd4eda5b7a5188106cc0",
+  "versionCode": 65,
+  "versionName": "2.6.5",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/882328285",
+  "sha256": "56d666fc0807f7863dfa699303d101701e819b04ac668cb07ce3728784839f92",
   "size": 3661006,
-  "notes": "# PockRef 2.6.4\n\n- 右侧工具栏恢复「导出画布」，点击向上箭头即可将整张画布导出为 PNG。\n- 添加图片仍可从顶部「＋」进入，选择「从相册选择」即可查看最近添加的图片。\n- 优化工具栏和小地图在小窗口下的布局，修复长按缩放问题。\n",
-  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.6.4"
+  "notes": "# PockRef 2.6.5\n\n- 修复顶部「＋」按钮一直高亮的问题。现在仅在导入菜单打开时高亮，关闭菜单后恢复正常。\n",
+  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.6.5"
 }
