@@ -1,9 +1,9 @@
 {
-  "versionCode": 62,
-  "versionName": "2.6.2",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/875989062",
-  "sha256": "056c40267b5240d4f608c3c95af6d69f53054577232a0c5c81881ea0a114b7a0",
+  "versionCode": 63,
+  "versionName": "2.6.3",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/879902344",
+  "sha256": "df48dc390c348e5dcaeedcc5159288c454b17b8355bcf507a5a562ca28f0d9ae",
   "size": 3644622,
-  "notes": "# PockRef 2.6.2\n\n- 新增悬浮窗极简模式，隐藏常驻工具栏、选择操作面板及 HD 按钮，保留画布编辑和窗口操作。\n- 点击顶部横条展开菜单，可随时进入或退出极简模式，并记住上次状态。\n- 裁切、标注时显示必要控件，完成后回到极简界面。\n- 配合 KeyWeave 1.5.2，可映射「切换极简模式」，推荐绑定 Tab。\n- 改进 S Pen 悬停联动，并提供独立的悬停放大开关。\n",
-  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.6.2"
+  "notes": "# PockRef 2.6.3\n\n- 「从相册选择」默认按本机添加时间从新到旧排列，刚保存的旧照片也会排在前面。\n- 支持一次选择最多 32 张图片，缩略图上的数字显示选择顺序。\n- 可只授权部分照片，也可直接使用右上角的「系统相册」。\n",
+  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.6.3"
 }
