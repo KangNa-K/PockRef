@@ -1,9 +1,9 @@
 {
-  "versionCode": 65,
-  "versionName": "2.6.5",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/882328285",
-  "sha256": "56d666fc0807f7863dfa699303d101701e819b04ac668cb07ce3728784839f92",
-  "size": 3661006,
-  "notes": "# PockRef 2.6.5\n\n- 修复顶部「＋」按钮一直高亮的问题。现在仅在导入菜单打开时高亮，关闭菜单后恢复正常。\n",
-  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.6.5"
+  "versionCode": 66,
+  "versionName": "2.6.6",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/882674362",
+  "sha256": "c3eed701e26e65038e62f1060e013a086e2731721733a7a8b6b21d5e8f799dfe",
+  "size": 3693774,
+  "notes": "# PockRef 2.6.6\n\n- 重构标记引擎，统一笔画、形状和文本的可编辑对象模型。\n- 增加标记图层的实时缩略图、显隐、锁定、删除和合并操作。\n- 修复图层删除按钮布局和选中图层高亮颜色异常。\n- 优化画笔稳定器、双指画布手势、撤销重做以及旧标记数据迁移。\n- 保留 PureRef 桌面兼容覆盖层和 PockRef 私有矢量标记数据。\n",
+  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.6.6"
 }
