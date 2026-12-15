@@ -838,6 +838,14 @@ sealed interface PockRefAction {
     data class SetPendingMarkupTextFontSize(val size: Float) : PockRefAction
     data object CommitMarkupText : PockRefAction
     data object CancelMarkupText : PockRefAction
+    data class SetActiveMarkupLayer(val layerId: String) : PockRefAction
+    data class SetMarkupLayerVisible(val layerId: String, val visible: Boolean) : PockRefAction
+    data class SetMarkupLayerLocked(val layerId: String, val locked: Boolean) : PockRefAction
+    data class RenameMarkupLayer(val layerId: String, val name: String) : PockRefAction
+    data object AddMarkupLayer : PockRefAction
+    data class DeleteMarkupLayer(val layerId: String) : PockRefAction
+    data class ToggleMarkupLayerSelection(val layerId: String) : PockRefAction
+    data object MergeSelectedMarkupLayers : PockRefAction
 
     /**
      * Expand / collapse the bottom-right action panel. True = the

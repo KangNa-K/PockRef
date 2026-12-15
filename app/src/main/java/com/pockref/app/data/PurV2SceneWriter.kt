@@ -119,6 +119,10 @@ internal class PurV2SceneWriter(
         }
         val groupItemIds = groupRows.mapIndexed { index, group -> group.id to images.size + index + 1L }.toMap()
         val imageItemIds = images.mapIndexed { index, image -> image.id to index + 1L }.toMap()
+        val markupLayerRows = scene.markupLayers.ifEmpty { listOf(com.pockref.app.model.MarkupLayer()) }
+        val markupLayerItemIds = markupLayerRows.mapIndexed { index, layer ->
+            layer.id to images.size + groupRows.size + index + 1L
+        }.toMap()
 
         groupRows.forEach { group ->
             val groupId = groupItemIds.getValue(group.id)
@@ -138,6 +142,24 @@ internal class PurV2SceneWriter(
                 put("lock_mode", if (group.movesAsUnit) 1 else 0)
                 put("background_color", groupColorString(group))
                 put("id", groupId)
+            })
+        }
+
+        markupLayerRows.forEach { layer ->
+            val layerId = markupLayerItemIds.getValue(layer.id)
+            insertItem(
+                db = db,
+                id = layerId,
+                name = layer.name,
+                z = (images.maxOfOrNull { it.zIndex } ?: 0) + layer.zOrder / 1000.0,
+                locked = layer.locked,
+                parent = -1L,
+                transform = identityTransform(),
+            )
+            db.insertOrThrow("items_groups", null, ContentValues().apply {
+                put("lock_mode", 1)
+                put("background_color", "#00000000")
+                put("id", layerId)
             })
         }
 
@@ -195,9 +217,14 @@ internal class PurV2SceneWriter(
             })
         }
 
-        insertMarkupTexts(db, scene, groupRows.size)
-        insertMarkupDrawing(db, scene, images.size + groupRows.size + scene.markupTexts.size + 1L)
-        insertPockRefMetadata(db, scene, images, groupRows, imageItemIds)
+        val textItemIds = insertMarkupTexts(db, scene, groupRows.size, markupLayerItemIds)
+        val drawingItemIds = insertMarkupDrawings(
+            db = db,
+            scene = scene,
+            firstId = images.size + groupRows.size + markupLayerRows.size + scene.markupTexts.size + 1L,
+            markupLayerItemIds = markupLayerItemIds,
+        )
+        insertPockRefMetadata(db, scene, images, groupRows, imageItemIds, textItemIds, drawingItemIds)
     }
 
     private fun insertItem(
@@ -222,12 +249,19 @@ internal class PurV2SceneWriter(
         })
     }
 
-    private fun insertMarkupTexts(db: SQLiteDatabase, scene: PockRefScene, groupCount: Int) {
-        val idStart = scene.images.size + groupCount + 1L
+    private fun insertMarkupTexts(
+        db: SQLiteDatabase,
+        scene: PockRefScene,
+        groupCount: Int,
+        layerItemIds: Map<String, Long>,
+    ): List<Long> {
+        val idStart = scene.images.size + groupCount + layerItemIds.size + 1L
+        val ids = mutableListOf<Long>()
         scene.markupTexts.forEachIndexed { index, note ->
             val id = idStart + index
+            ids += id
             val z = (scene.images.maxOfOrNull { it.zIndex } ?: 0) + index + 1.0
-            insertItem(db, id, "", z, note.locked, -1L,
+            insertItem(db, id, "", z, note.locked, layerItemIds[note.layerId] ?: layerItemIds.values.first(),
                 transformPayload(cos(note.rotation.toDouble()), sin(note.rotation.toDouble()), -sin(note.rotation.toDouble()), cos(note.rotation.toDouble()), note.position.x.toDouble(), note.position.y.toDouble()))
             db.insertOrThrow("items_notes", null, ContentValues().apply {
                 val longestLine = note.text.lineSequence().map { it.length }.maxOrNull() ?: 0
@@ -242,20 +276,34 @@ internal class PurV2SceneWriter(
                 put("id", id)
             })
         }
+        return ids
     }
 
-    private fun insertMarkupDrawing(db: SQLiteDatabase, scene: PockRefScene, id: Long) {
-        val strokes = scene.markupStrokes.flatMap { stroke ->
-            com.pockref.app.ui.markupPolylines(stroke).map { stroke.copy(points=it, rotation=0f, kind="pen") }
-        }.filter { it.points.size >= 2 }
-        if (strokes.isEmpty()) return
-        val payload = drawingPayload(strokes)
-        val transform = transformPayload(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
-        insertItem(db, id, "PockRef Markup", (scene.images.maxOfOrNull { it.zIndex } ?: 0) + 1.0, false, -1L, transform)
-        db.insertOrThrow("items_drawings", null, ContentValues().apply {
-            putQtPayload("strokes", payload)
-            put("id", id)
-        })
+    private fun insertMarkupDrawings(
+        db: SQLiteDatabase,
+        scene: PockRefScene,
+        firstId: Long,
+        markupLayerItemIds: Map<String, Long>,
+    ): List<Long> {
+        val ids = mutableListOf<Long>()
+        scene.markupStrokes.forEachIndexed { index, sourceStroke ->
+            val strokes = com.pockref.app.ui.markupPolylines(sourceStroke)
+                .map { points -> sourceStroke.copy(points = points, rotation = 0f) }
+                .filter { it.points.size >= 2 }
+            if (strokes.isEmpty()) return@forEachIndexed
+            val id = firstId + ids.size
+            ids += id
+            val transform = transformPayload(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+            val z = (scene.images.maxOfOrNull { it.zIndex } ?: 0) + scene.markupTexts.size + index + 1.0
+            insertItem(db, id, "PockRef ${sourceStroke.kind}", z, sourceStroke.locked,
+                markupLayerItemIds[sourceStroke.layerId] ?: markupLayerItemIds.values.first(), transform)
+            db.update("items", ContentValues().apply { put("opacity", sourceStroke.opacity.coerceIn(0f, 1f)) }, "id=?", arrayOf(id.toString()))
+            db.insertOrThrow("items_drawings", null, ContentValues().apply {
+                putQtPayload("strokes", drawingPayload(strokes))
+                put("id", id)
+            })
+        }
+        return ids
     }
 
     /**
@@ -275,6 +323,8 @@ internal class PurV2SceneWriter(
         images: List<SceneImage>,
         groups: List<SceneGroup>,
         imageIds: Map<String, Long>,
+        textItemIds: List<Long>,
+        drawingItemIds: List<Long>,
     ) {
         val imageMetadata = JSONObject()
         images.forEach { image ->
@@ -316,7 +366,13 @@ internal class PurV2SceneWriter(
             })
         }
         val argb = scene.backgroundColor.toArgb()
-        val metadata = SharedMarkupCodec.metadata(scene.markupStrokes, scene.markupTexts, scene.markupSourceMetadata).apply {
+        val metadata = SharedMarkupCodec.metadata(
+            scene.markupStrokes,
+            scene.markupTexts,
+            scene.markupSourceMetadata,
+            scene.markupLayers,
+            scene.activeMarkupLayerId,
+        ).apply {
             put("version", 2)
             put("displayName", scene.name)
             if (!has("canvasSize")) put("canvasSize", org.json.JSONArray().put(4096).put(4096))
@@ -335,8 +391,8 @@ internal class PurV2SceneWriter(
             put("images", imageMetadata)
             put("groups", groupMetadata)
             put("sharedMarkupNativeItemIDs", org.json.JSONArray().apply {
-                scene.markupTexts.indices.forEach { put(images.size + groups.size + 1L + it) }
-                if (scene.markupStrokes.isNotEmpty()) put(images.size + groups.size + scene.markupTexts.size + 1L)
+                textItemIds.forEach { put(it) }
+                drawingItemIds.forEach { put(it) }
             })
         }
         db.insertOrThrow("pockref_metadata", null, ContentValues().apply {

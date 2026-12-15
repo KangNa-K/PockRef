@@ -85,7 +85,13 @@ class PurSceneCodec {
         // The private checkpoint format carries both group flags.  Keep the
         // legacy desktop metadata block below on its original one-byte shape.
         output.writeSceneGroupsBlock(scene.groups, includeMovesAsUnit = true)
-        output.writeStringUtf8(SharedMarkupCodec.metadata(scene.markupStrokes, scene.markupTexts, scene.markupSourceMetadata).toString())
+        output.writeStringUtf8(SharedMarkupCodec.metadata(
+            scene.markupStrokes,
+            scene.markupTexts,
+            scene.markupSourceMetadata,
+            scene.markupLayers,
+            scene.activeMarkupLayerId,
+        ).toString())
     }
 
     fun writeDesktopCompatible(scene: PockRefScene, output: OutputStream, workDir: File) {
@@ -1251,6 +1257,8 @@ class PurSceneCodec {
             markupStrokes = shared?.strokes ?: markupStrokes,
             markupTexts = shared?.texts ?: markupTexts,
             markupSourceMetadata = sharedMetadata,
+            markupLayers = shared?.layers ?: listOf(com.pockref.app.model.MarkupLayer()),
+            activeMarkupLayerId = shared?.activeLayerId ?: com.pockref.app.model.MarkupDocument.DEFAULT_LAYER_ID,
             markupCompatibilityWarning = shared?.warning,
             defaultSpacing = defaultSpacing,
             defaultAlignment = defaultAlignment,
@@ -1346,6 +1354,8 @@ class PurSceneCodec {
             markupStrokes = shared?.strokes ?: markupStrokes,
             markupTexts = shared?.texts ?: markupTexts,
             markupSourceMetadata = sharedMetadata,
+            markupLayers = shared?.layers ?: listOf(com.pockref.app.model.MarkupLayer()),
+            activeMarkupLayerId = shared?.activeLayerId ?: com.pockref.app.model.MarkupDocument.DEFAULT_LAYER_ID,
             markupCompatibilityWarning = shared?.warning,
             defaultSpacing = defaultSpacing,
             defaultAlignment = defaultAlignment,

@@ -13,8 +13,9 @@ internal fun markupPolylines(stroke: CanvasMarkupStroke): List<List<Offset>> {
     val center = Offset((stroke.points.minOf { it.x } + stroke.points.maxOf { it.x })/2f,
         (stroke.points.minOf { it.y } + stroke.points.maxOf { it.y })/2f)
     val paths = when (stroke.kind) {
-        "rectangle" -> listOf(listOf(a, Offset(b.x, a.y), b, Offset(a.x, b.y), a))
-        "ellipse" -> listOf((0..96).map {
+        "rectangle" -> if (stroke.points.size >= 5) listOf(stroke.points) else
+            listOf(listOf(a, Offset(b.x, a.y), b, Offset(a.x, b.y), a))
+        "ellipse" -> if (stroke.points.size >= 8) listOf(stroke.points) else listOf((0..96).map {
             val angle = it * 2.0 * PI / 96
             center + Offset((abs(b.x-a.x)/2 * cos(angle)).toFloat(), (abs(b.y-a.y)/2 * sin(angle)).toFloat())
         })

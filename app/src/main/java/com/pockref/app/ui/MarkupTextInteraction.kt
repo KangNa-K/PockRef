@@ -107,6 +107,7 @@ internal fun commitPendingMarkupTextState(state: PockRefUiState): PockRefUiState
             fontSize = fontSize,
             color = state.markupColor,
             zOrder = (state.markupStrokes.map { it.zOrder } + state.markupTexts.map { it.zOrder }).maxOrNull()?.plus(1) ?: 0,
+            layerId = state.activeMarkupLayerId,
         )
     }
     return state.copy(

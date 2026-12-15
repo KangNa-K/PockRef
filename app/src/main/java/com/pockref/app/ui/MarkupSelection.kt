@@ -79,6 +79,7 @@ internal fun markupSelectionBounds(state: PockRefUiState, ids: Set<String> = sta
 
 internal fun selectMarkupInLasso(state: PockRefUiState, polygon: List<Offset>): Set<String> {
     if (polygon.size < 3 || polygon.any { !validMarkupPoint(it) }) return emptySet()
+    val visibleLayers = state.markupLayers.filter { it.visible }.map { it.id }.toSet()
     val edges = (polygon + polygon.first()).zipWithNext()
     fun contains(point: Offset): Boolean {
         var inside = false
@@ -92,10 +93,10 @@ internal fun selectMarkupInLasso(state: PockRefUiState, polygon: List<Offset>): 
     fun intersects(path: List<Offset>): Boolean = path.any(::contains) || path.zipWithNext().any { (a,b) ->
         edges.any { (c,d) -> markupSegmentDistance(a,b,c,d) < 0.001f }
     }
-    return (state.markupStrokes.filter { !it.locked && markupPolylines(it).any(::intersects) }.map { it.id } +
+    return (state.markupStrokes.filter { it.layerId in visibleLayers && !it.locked && markupPolylines(it).any(::intersects) }.map { it.id } +
         state.markupTexts.filter { text ->
             val corners = markupTextCorners(text)
-            !text.locked && corners.isNotEmpty() && intersects(corners + corners.first())
+            text.layerId in visibleLayers && !text.locked && corners.isNotEmpty() && intersects(corners + corners.first())
         }.map { it.id }).toSet()
 }
 
@@ -114,7 +115,7 @@ internal fun transformMarkupSelection(state: PockRefUiState, scale: Float, rotat
             val pivot = Offset((stroke.points.minOf { it.x }+stroke.points.maxOf { it.x })/2,
                 (stroke.points.minOf { it.y }+stroke.points.maxOf { it.y })/2)
             stroke.copy(points = stroke.points.map { position(pivot)+(it-pivot)*scale },
-                lineWidth = stroke.lineWidth*scale, rotation = stroke.rotation+rotation)
+                lineWidth = stroke.lineWidth*scale, rotation = 0f)
         }
     }
     val texts = state.markupTexts.map { text ->

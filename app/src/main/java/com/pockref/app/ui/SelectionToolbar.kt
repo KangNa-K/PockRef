@@ -4,12 +4,13 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.Contrast
@@ -17,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -26,6 +28,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pockref.app.model.PockRefUiState
 import com.pockref.app.ui.theme.Dimens
+
+private val SelectionToolbarInset = 4.dp
+internal val compactSelectionWidth = Dimens.MinTouchTarget * 2 + SelectionToolbarInset * 2
+private val modeTitles = listOf("单选", "多选", "框选")
+internal val SelectionModeDividerWidth = SelectionToolbarInset * 2 + 1.dp
 
 internal data class SheetActionSpec(
     val icon: ImageVector,
@@ -46,29 +53,43 @@ internal fun SelectionToolbar(
     inlineWidth: Dp,
 ) {
     val actions = groups.flatten()
-    val rowWidth = inlineWidth - 13.dp - segment * 3
+    val rowWidth = inlineWidth - SelectionModeDividerWidth - segment * 3
     val inline = availableWidth >= inlineWidth
     val mode = when {
         state.boxSelectMode -> 2
         state.multiSelectMode -> 1
         else -> 0
     }
-    val toggle: @Composable () -> Unit = {
-        SelectionModes(mode, segment) { next ->
-            if (next == 2 || state.boxSelectMode) onAction(PockRefAction.ToggleBoxSelectMode)
-            if (next != 2 && (next == 1) != state.multiSelectMode) onAction(PockRefAction.ToggleMultiSelectMode)
+    val changeMode: (Int) -> Unit = { next ->
+        if (next == 2 || state.boxSelectMode) onAction(PockRefAction.ToggleBoxSelectMode)
+        if (next != 2 && (next == 1) != state.multiSelectMode) onAction(PockRefAction.ToggleMultiSelectMode)
+    }
+    if (availableWidth < segment * 3 + SelectionToolbarInset * 2) {
+        CanvasToolSurface(Modifier.testTag("selection-action-toolbar")) {
+            val content: @Composable () -> Unit = {
+                Box { CompactSelectionMode(mode, changeMode) }
+                MoreActions(actions)
+            }
+            if (availableWidth >= compactSelectionWidth) {
+                Row(Modifier.padding(SelectionToolbarInset)) { content() }
+            } else {
+                Column(Modifier.padding(SelectionToolbarInset)) { content() }
+            }
         }
+        return
     }
     if (!inline) {
         CanvasToolSurface {
-            Box(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp)) { toggle() }
+            Box(Modifier.padding(SelectionToolbarInset)) {
+                SelectionModes(mode, segment, changeMode)
+            }
         }
     }
     CanvasToolSurface(Modifier.testTag("selection-action-toolbar")) {
-        Row(Modifier.height(56.dp).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(SelectionToolbarInset), verticalAlignment = Alignment.CenterVertically) {
             if (inline) {
-                toggle()
-                CanvasToolDivider()
+                SelectionModes(mode, segment, changeMode)
+                CanvasToolDivider(inset = SelectionToolbarInset)
             }
             if (rowWidth <= availableWidth) {
                 // Keep the previous commands only for the outgoing animation.
@@ -122,15 +143,52 @@ internal fun MoreActions(commands: List<SheetActionSpec>) {
 }
 
 @Composable
+private fun CompactSelectionMode(mode: Int, change: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val accent = CanvasToolColors.accent
+    Column(
+        Modifier.testTag("selection-mode-toggle")
+            .size(Dimens.MinTouchTarget)
+            .clip(RoundedCornerShape(Dimens.ChromeCornerRadius - SelectionToolbarInset))
+            .background(CanvasToolColors.selected)
+            .clickable(role = Role.Button, onClickLabel = "切换选择模式") { open = true },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(modeTitles[mode], color = accent, fontSize = 13.sp, maxLines = 1)
+        Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(16.dp), tint = accent)
+    }
+    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        modeTitles.forEachIndexed { index, title ->
+            DropdownMenuItem(
+                text = { Text(title, color = if (index == mode) accent else CanvasToolColors.foreground) },
+                trailingIcon = {
+                    if (index == mode) Icon(Icons.Rounded.Check, "当前模式", tint = accent)
+                },
+                onClick = {
+                    open = false
+                    if (index != mode) change(index)
+                },
+            )
+        }
+    }
+}
+
+@Composable
 private fun SelectionModes(mode: Int, segment: Dp, change: (Int) -> Unit) {
     val offset by animateDpAsState(segment * mode, tween(180), label = "selection mode")
-    val shape = RoundedCornerShape(Dimens.ButtonCornerRadius)
-    Box(Modifier.testTag("selection-mode-toggle"), contentAlignment = Alignment.CenterStart) {
-        Box(Modifier.size(segment * 3, 40.dp).background(CanvasToolColors.foreground.copy(alpha = .055f), shape))
-        Box(Modifier.offset(x = offset).size(segment, 40.dp).background(CanvasToolColors.selected, shape))
+    val shape = RoundedCornerShape(Dimens.ChromeCornerRadius - SelectionToolbarInset)
+    val segmentSize = Modifier.size(segment, Dimens.MinTouchTarget)
+    Box(
+        Modifier.testTag("selection-mode-toggle")
+            .clip(shape)
+            .background(CanvasToolColors.foreground.copy(alpha = .055f)),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(Modifier.offset(x = offset).then(segmentSize).background(CanvasToolColors.selected, shape))
         Row {
-            listOf("单选", "多选", "框选").forEachIndexed { index, title ->
-                Box(Modifier.size(segment, 48.dp).selectable(selected = mode == index, role = Role.Tab) {
+            modeTitles.forEachIndexed { index, title ->
+                Box(segmentSize.selectable(selected = mode == index, role = Role.Tab) {
                     if (index != mode) change(index)
                 }, contentAlignment = Alignment.Center) {
                     Text(title, fontSize = 13.sp, maxLines = 1,

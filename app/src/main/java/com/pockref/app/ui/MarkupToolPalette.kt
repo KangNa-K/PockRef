@@ -2,10 +2,13 @@ package com.pockref.app.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -14,10 +17,12 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -28,6 +33,8 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
@@ -43,6 +50,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import kotlin.math.roundToInt
+import com.pockref.app.model.CanvasMarkupStroke
+import com.pockref.app.model.CanvasMarkupText
 import com.pockref.app.model.CanvasMarkupTool
 import com.pockref.app.model.PockRefUiState
 
@@ -160,6 +170,162 @@ internal fun MarkupSelectionActions(
         }, horizontalAlignment = Alignment.CenterHorizontally) {
             PaletteIcon("删除", Icons.Rounded.DeleteOutline) { onAction(PockRefAction.DeleteSelectedMarkup) }
             PaletteIcon("复用", Icons.Rounded.ContentCopy) { onAction(PockRefAction.DuplicateSelectedMarkup) }
+        }
+    }
+}
+
+@Composable
+internal fun MarkupLayerPanel(
+    state: PockRefUiState,
+    onAction: (PockRefAction) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    CanvasToolSurface(modifier.testTag("markup-layer-panel")) {
+        Column(Modifier.width(220.dp).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Text("标记图层", style = MaterialTheme.typography.titleSmall)
+                Row {
+                    if (state.selectedMarkupLayerIds.size >= 2) {
+                        IconButton(onClick = { onAction(PockRefAction.MergeSelectedMarkupLayers) }) {
+                            Icon(Icons.Rounded.MergeType, "合并图层")
+                        }
+                    }
+                    IconButton(onClick = { onAction(PockRefAction.AddMarkupLayer) }) {
+                        Icon(Icons.Rounded.Add, "新建图层")
+                    }
+                }
+            }
+            state.markupLayers.sortedByDescending { it.zOrder }.forEach { layer ->
+                val density = LocalDensity.current
+                val deleteWidth = with(density) { 64.dp.toPx() }
+                var swipeOffset by remember(layer.id) { mutableFloatStateOf(0f) }
+                val settledOffset by animateFloatAsState(
+                    targetValue = swipeOffset,
+                    label = "图层删除操作",
+                )
+                Box(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    if (settledOffset < -1f) {
+                        Box(
+                            Modifier.width(64.dp).height(52.dp).align(Alignment.CenterEnd),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    swipeOffset = 0f
+                                    if (state.markupLayers.size > 1) onAction(PockRefAction.DeleteMarkupLayer(layer.id))
+                                },
+                                enabled = state.markupLayers.size > 1,
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, "删除图层", tint = MaterialTheme.colorScheme.onErrorContainer)
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .offset { IntOffset(settledOffset.roundToInt(), 0) }
+                            .pointerInput(layer.id) {
+                                detectHorizontalDragGestures(
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        swipeOffset = (swipeOffset + dragAmount).coerceIn(-deleteWidth, 0f)
+                                    },
+                                    onDragEnd = {
+                                        swipeOffset = if (swipeOffset < -deleteWidth / 2f) -deleteWidth else 0f
+                                    },
+                                    onDragCancel = { swipeOffset = 0f },
+                                )
+                            }
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (layer.id == state.activeMarkupLayerId) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface)
+                            .combinedClickable(
+                                onClick = {
+                                    swipeOffset = 0f
+                                    onAction(PockRefAction.SetActiveMarkupLayer(layer.id))
+                                },
+                                onLongClick = {
+                                    swipeOffset = 0f
+                                    onAction(PockRefAction.ToggleMarkupLayerSelection(layer.id))
+                                },
+                            )
+                            .background(
+                                if (layer.id in state.selectedMarkupLayerIds) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                else Color.Transparent,
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = { onAction(PockRefAction.SetMarkupLayerVisible(layer.id, !layer.visible)) }) {
+                            Icon(if (layer.visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff, "显隐")
+                        }
+                        MarkupLayerThumbnail(
+                            strokes = state.markupStrokes.filter { it.layerId == layer.id },
+                            texts = state.markupTexts.filter { it.layerId == layer.id },
+                            modifier = Modifier.size(58.dp, 42.dp),
+                        )
+                        Text(layer.name, modifier = Modifier.weight(1f), maxLines = 1)
+                        IconButton(onClick = { onAction(PockRefAction.SetMarkupLayerLocked(layer.id, !layer.locked)) }) {
+                            Icon(if (layer.locked) Icons.Rounded.Lock else Icons.Rounded.LockOpen, "锁定")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkupLayerThumbnail(
+    strokes: List<CanvasMarkupStroke>,
+    texts: List<CanvasMarkupText>,
+    modifier: Modifier = Modifier,
+) {
+    val outline = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
+    val surface = MaterialTheme.colorScheme.surfaceVariant
+    Canvas(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(surface)
+            .border(1.dp, outline, RoundedCornerShape(6.dp))
+            .semantics { contentDescription = "标记图层缩略图" },
+    ) {
+        val points = strokes.flatMap { it.points }
+        val textPoints = texts.flatMap { text ->
+            val halfWidth = (text.boxSize?.width ?: text.fontSize).coerceAtLeast(text.fontSize) / 2f
+            val halfHeight = (text.boxSize?.height ?: text.fontSize).coerceAtLeast(text.fontSize) / 2f
+            listOf(
+                text.position + Offset(-halfWidth, -halfHeight),
+                text.position + Offset(halfWidth, halfHeight),
+            )
+        }
+        val allPoints = points + textPoints
+        if (allPoints.isEmpty()) return@Canvas
+        val left = allPoints.minOf { it.x }
+        val right = allPoints.maxOf { it.x }
+        val top = allPoints.minOf { it.y }
+        val bottom = allPoints.maxOf { it.y }
+        val worldWidth = (right - left).coerceAtLeast(1f)
+        val worldHeight = (bottom - top).coerceAtLeast(1f)
+        val padding = 5.dp.toPx()
+        val scale = minOf(
+            (size.width - padding * 2f) / worldWidth,
+            (size.height - padding * 2f) / worldHeight,
+        ).coerceAtMost(1f)
+        val contentWidth = worldWidth * scale
+        val contentHeight = worldHeight * scale
+        val offsetX = (size.width - contentWidth) / 2f - left * scale
+        val offsetY = (size.height - contentHeight) / 2f - top * scale
+        drawIntoCanvas { target ->
+            val canvas = target.nativeCanvas
+            val save = canvas.save()
+            try {
+                canvas.translate(offsetX, offsetY)
+                canvas.scale(scale, scale)
+                SharedMarkupRenderer.draw(canvas, strokes, texts)
+            } finally {
+                canvas.restoreToCount(save)
+            }
         }
     }
 }

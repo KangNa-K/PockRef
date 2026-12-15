@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
@@ -134,6 +135,6 @@ internal fun CanvasToolButton(
 }
 
 @Composable
-internal fun CanvasToolDivider() {
-    Box(Modifier.padding(horizontal = 6.dp).size(1.dp, 20.dp).background(CanvasToolColors.foreground.copy(alpha = .16f)))
+internal fun CanvasToolDivider(inset: Dp = 6.dp) {
+    Box(Modifier.padding(horizontal = inset).size(1.dp, 20.dp).background(CanvasToolColors.foreground.copy(alpha = .16f)))
 }

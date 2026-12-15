@@ -36,6 +36,7 @@ import com.pockref.app.model.SceneImage
 import com.pockref.app.model.hasSceneContent
 import com.pockref.app.model.toScene
 import java.io.File
+import java.util.UUID
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
@@ -1047,19 +1048,19 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
             is PockRefAction.SetMarkupColor -> {
                 _uiState.update { it.copy(markupColor = action.color) }
                 editSelectedMarkup { state, ids -> state.copy(
-                    markupStrokes = state.markupStrokes.map { if (it.id in ids && !it.locked) it.copy(color = action.color) else it },
-                    markupTexts = state.markupTexts.map { if (it.id in ids && !it.locked) it.copy(color = action.color) else it }) }
+                    markupStrokes = state.markupStrokes.map { if (it.id in ids && state.isMarkupObjectEditable(it.id)) it.copy(color = action.color) else it },
+                    markupTexts = state.markupTexts.map { if (it.id in ids && state.isMarkupObjectEditable(it.id)) it.copy(color = action.color) else it }) }
             }
             is PockRefAction.SetMarkupWidth -> if (action.width.isFinite()) {
                 val width = action.width.coerceIn(1f, 40f)
                 _uiState.update { it.copy(markupLineWidth = width) }
                 editSelectedMarkup { state, ids -> state.copy(markupStrokes = state.markupStrokes.map {
-                    if (it.id in ids && !it.locked) it.copy(lineWidth = (width / state.canvasScale.coerceAtLeast(0.001f)).coerceIn(0.01f, 10000f)) else it
+                    if (it.id in ids && state.isMarkupObjectEditable(it.id)) it.copy(lineWidth = (width / state.canvasScale.coerceAtLeast(0.001f)).coerceIn(0.01f, 10000f)) else it
                 }) }
             }
             PockRefAction.DeleteSelectedMarkup -> editSelectedMarkup { state, ids -> state.copy(
-                markupStrokes = state.markupStrokes.filterNot { it.id in ids && !it.locked },
-                markupTexts = state.markupTexts.filterNot { it.id in ids && !it.locked }, selectedMarkupId = null, selectedMarkupIds = emptySet()) }
+                markupStrokes = state.markupStrokes.filterNot { it.id in ids && state.isMarkupObjectEditable(it.id) },
+                markupTexts = state.markupTexts.filterNot { it.id in ids && state.isMarkupObjectEditable(it.id) }, selectedMarkupId = null, selectedMarkupIds = emptySet()) }
             PockRefAction.DuplicateSelectedMarkup -> editSelectedMarkup { state, _ -> duplicateMarkupSelection(state) }
             is PockRefAction.TransformSelectedMarkup -> transformSelectedMarkup(action.scale, action.rotation)
             is PockRefAction.BeginMarkupStroke -> beginMarkupStroke(action.point)
@@ -1085,6 +1086,65 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
                     editingMarkupTextId = null,
                 )
             }
+            is PockRefAction.SetActiveMarkupLayer -> _uiState.update { state ->
+                if (state.markupLayers.any { it.id == action.layerId }) state.copy(activeMarkupLayerId = action.layerId, selectedMarkupLayerIds = emptySet()) else state
+            }
+            is PockRefAction.SetMarkupLayerVisible -> _uiState.update { state ->
+                recordMarkupLayerHistory(state)
+                state.copy(markupLayers = state.markupLayers.map { layer ->
+                    if (layer.id == action.layerId) layer.copy(visible = action.visible) else layer
+                })
+            }
+            is PockRefAction.SetMarkupLayerLocked -> _uiState.update { state ->
+                recordMarkupLayerHistory(state)
+                state.copy(markupLayers = state.markupLayers.map { layer ->
+                    if (layer.id == action.layerId) layer.copy(locked = action.locked) else layer
+                })
+            }
+            is PockRefAction.RenameMarkupLayer -> _uiState.update { state ->
+                val name = action.name.trim().take(80)
+                if (name.isBlank()) state else {
+                    recordMarkupLayerHistory(state)
+                    state.copy(markupLayers = state.markupLayers.map { layer ->
+                    if (layer.id == action.layerId) layer.copy(name = name) else layer
+                    })
+                }
+            }
+            PockRefAction.AddMarkupLayer -> _uiState.update { state ->
+                recordMarkupLayerHistory(state)
+                val layer = com.pockref.app.model.MarkupLayer(
+                    id = UUID.randomUUID().toString(),
+                    name = "标记 ${state.markupLayers.size + 1}",
+                    zOrder = state.markupLayers.size,
+                )
+                state.copy(markupLayers = state.markupLayers + layer, activeMarkupLayerId = layer.id)
+            }
+            is PockRefAction.DeleteMarkupLayer -> _uiState.update { state ->
+                if (state.markupLayers.size <= 1) state else {
+                    recordMarkupLayerHistory(state)
+                    val remaining = state.markupLayers.filterNot { it.id == action.layerId }
+                    val active = state.activeMarkupLayerId.takeIf { it != action.layerId && remaining.any { layer -> layer.id == it } }
+                        ?: remaining.first().id
+                    val fallback = remaining.first().id
+                    state.copy(
+                        markupLayers = remaining,
+                        activeMarkupLayerId = active,
+                        markupStrokes = state.markupStrokes.map { stroke -> if (stroke.layerId == action.layerId) stroke.copy(layerId = fallback) else stroke },
+                        markupTexts = state.markupTexts.map { text -> if (text.layerId == action.layerId) text.copy(layerId = fallback) else text },
+                    )
+                }
+            }
+            is PockRefAction.ToggleMarkupLayerSelection -> _uiState.update { state ->
+                if (state.markupLayers.none { it.id == action.layerId }) state else {
+                    val selected = if (action.layerId in state.selectedMarkupLayerIds) {
+                        state.selectedMarkupLayerIds - action.layerId
+                    } else {
+                        state.selectedMarkupLayerIds + action.layerId
+                    }
+                    state.copy(selectedMarkupLayerIds = selected)
+                }
+            }
+            PockRefAction.MergeSelectedMarkupLayers -> mergeSelectedMarkupLayers()
             is PockRefAction.CycleImageUnderPoint -> transformController.cycleImageUnderPoint(
                 action.point,
                 action.viewportSize,
@@ -2503,7 +2563,9 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
             return
         }
         if (state.markupTool == CanvasMarkupTool.TEXT) {
-            val text = hitTestMarkupText(state.markupTexts, point, Offset.Zero, Offset.Zero, 1f)
+            val visibleLayers = state.markupLayers.filter { it.visible }.map { it.id }.toSet()
+            val text = hitTestMarkupText(state.markupTexts.filter { it.layerId in visibleLayers }, point, Offset.Zero, Offset.Zero, 1f)
+                ?.takeIf { state.isMarkupObjectEditable(it.id) }
             if (text != null) editMarkupText(text.id) else {
                 requestMarkupText()
                 _uiState.update { it.copy(pendingMarkupTextPosition = point) }
@@ -2513,15 +2575,19 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
         if (state.markupTool in setOf(CanvasMarkupTool.SELECT, CanvasMarkupTool.ERASER, CanvasMarkupTool.INK_ERASER)) {
             markupGestureBase = state.toMarkupHistorySnapshot()
             markupGesturePoint = point
-            val text = hitTestMarkupText(state.markupTexts, point, Offset.Zero, Offset.Zero, 1f)
-            val stroke = state.markupStrokes.asReversed().sortedByDescending { it.zOrder }
-                .firstOrNull { hitMarkupStroke(it, point, 14f/state.canvasScale.coerceAtLeast(0.001f)) }
+            val visibleLayers = state.markupLayers.filter { it.visible }.map { it.id }.toSet()
+            val text = hitTestMarkupText(state.markupTexts.filter { it.layerId in visibleLayers }, point, Offset.Zero, Offset.Zero, 1f)
+                ?.takeIf { state.isMarkupObjectEditable(it.id) }
+            val stroke = state.markupStrokes.asReversed().filter { it.layerId in visibleLayers }.sortedByDescending { it.zOrder }
+                .firstOrNull { state.isMarkupObjectEditable(it.id) &&
+                    hitMarkupStroke(it, point, 14f/state.canvasScale.coerceAtLeast(0.001f)) }
             val hit = if (text != null && (stroke == null || text.zOrder >= stroke.zOrder)) text.id else stroke?.id
             val ids = if (hit != null && hit in state.markupSelection) state.markupSelection else setOfNotNull(hit)
             _uiState.update { it.copy(selectedMarkupId = hit, selectedMarkupIds = ids) }
             if (state.markupTool == CanvasMarkupTool.ERASER || state.markupTool == CanvasMarkupTool.INK_ERASER) eraseMarkupAt(point)
             return
         }
+        if (state.markupLayers.firstOrNull { it.id == state.activeMarkupLayerId }?.locked == true) return
         _uiState.update { current ->
             if (!current.markupModeActive) current else current.copy(
                 draftMarkupStroke = CanvasMarkupStroke(
@@ -2531,6 +2597,7 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
                     kind = current.markupTool.name.lowercase(),
                     opacity = if (current.markupTool == CanvasMarkupTool.HIGHLIGHTER) 0.35f else 1f,
                     zOrder = (current.markupStrokes.map { it.zOrder } + current.markupTexts.map { it.zOrder }).maxOrNull()?.plus(1) ?: 0,
+                    layerId = current.activeMarkupLayerId,
                 ),
             )
         }
@@ -2559,8 +2626,8 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
             else if (state.markupTool == CanvasMarkupTool.SELECT) {
                 val ids = state.markupSelection
                 val next = state.copy(
-                    markupStrokes = state.markupStrokes.map { stroke -> if (stroke.id in ids && !stroke.locked) stroke.copy(points = stroke.points.map { p -> p+delta }) else stroke },
-                    markupTexts = state.markupTexts.map { text -> if (text.id in ids && !text.locked) text.copy(position = text.position+delta) else text })
+                    markupStrokes = state.markupStrokes.map { stroke -> if (stroke.id in ids && state.isMarkupObjectEditable(stroke.id)) stroke.copy(points = stroke.points.map { p -> p+delta }) else stroke },
+                    markupTexts = state.markupTexts.map { text -> if (text.id in ids && state.isMarkupObjectEditable(text.id)) text.copy(position = text.position+delta) else text })
                 if (next.markupStrokes.all { it.points.all(::validMarkupPoint) } && next.markupTexts.all { validMarkupPoint(it.position) }) {
                     _uiState.value = next
                 }
@@ -2578,7 +2645,12 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
                 if (last != null && (last - point).getDistance() < minWorldDistance) {
                     current
                 } else {
-                    current.copy(draftMarkupStroke = draft.copy(points = if (draft.kind in setOf("line", "arrow", "rectangle", "ellipse")) listOf(draft.points.first(), point) else draft.points + point))
+                    val nextPoint = if (draft.kind == "pen" || draft.kind == "highlighter") {
+                        stabilizedMarkupPoint(draft, point)
+                    } else {
+                        point
+                    }
+                    current.copy(draftMarkupStroke = draft.copy(points = if (draft.kind in setOf("line", "arrow", "rectangle", "ellipse")) listOf(draft.points.first(), point) else draft.points + nextPoint))
                 }
             }
         }
@@ -2613,6 +2685,12 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
                 syncVisibleHistoryFlags(
                     current.copy(
                         markupStrokes = if (committed.isRenderable) current.markupStrokes + committed else current.markupStrokes,
+                        selectedMarkupId = committed.takeIf { it.isRenderable && it.kind in setOf("line", "rectangle", "ellipse", "polygon") }?.id,
+                        selectedMarkupIds = committed.takeIf { it.isRenderable && it.kind in setOf("line", "rectangle", "ellipse", "polygon") }
+                            ?.let { setOf(it.id) } ?: emptySet(),
+                        markupTool = if (committed.isRenderable && committed.kind in setOf("line", "rectangle", "ellipse", "polygon")) {
+                            CanvasMarkupTool.SELECT
+                        } else current.markupTool,
                         draftMarkupStroke = null,
                     ),
                 )
@@ -2632,10 +2710,10 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
         _uiState.update { state ->
             val tolerance = 16f/state.canvasScale.coerceAtLeast(0.001f)
             if (state.markupTool == CanvasMarkupTool.INK_ERASER) return@update state.copy(
-                markupStrokes = state.markupStrokes.flatMap { eraseMarkupInk(it, from, point, tolerance) },
+                markupStrokes = state.markupStrokes.flatMap { if (state.isMarkupObjectEditable(it.id)) eraseMarkupInk(it, from, point, tolerance) else listOf(it) },
                 selectedMarkupId = null, selectedMarkupIds = emptySet())
-            state.copy(markupStrokes = state.markupStrokes.filterNot { hitMarkupStrokeAlongSegment(it,from,point,tolerance) },
-                markupTexts = state.markupTexts.filterNot { hitMarkupTextAlongSegment(it,from,point) },
+            state.copy(markupStrokes = state.markupStrokes.filterNot { state.isMarkupObjectEditable(it.id) && hitMarkupStrokeAlongSegment(it,from,point,tolerance) },
+                markupTexts = state.markupTexts.filterNot { state.isMarkupObjectEditable(it.id) && hitMarkupTextAlongSegment(it,from,point) },
                 selectedMarkupId = null, selectedMarkupIds = emptySet())
         }
     }
@@ -2645,13 +2723,49 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
         if (!current.markupModeActive || current.markupCompatibilityWarning != null) return
         val ids = current.markupSelection
         if (ids.isEmpty()) return
+        if (ids.any { !current.isMarkupObjectEditable(it) }) return
         val next = transform(current,ids)
         if (next.toMarkupHistorySnapshot() != current.toMarkupHistorySnapshot()) markupHistory.record(current.toMarkupHistorySnapshot())
         _uiState.value = syncVisibleHistoryFlags(next)
     }
 
+    private fun PockRefUiState.isMarkupObjectEditable(id: String): Boolean {
+        val lockedLayers = markupLayers.asSequence().filter { it.locked }.map { it.id }.toSet()
+        markupStrokes.firstOrNull { it.id == id }?.let { return !it.locked && it.layerId !in lockedLayers }
+        markupTexts.firstOrNull { it.id == id }?.let { return !it.locked && it.layerId !in lockedLayers }
+        return false
+    }
+
     private fun transformSelectedMarkup(scale: Float, rotation: Float) {
         editSelectedMarkup { state, _ -> transformMarkupSelection(state, scale, rotation) }
+    }
+
+    private fun recordMarkupLayerHistory(state: PockRefUiState) {
+        markupHistory.record(state.toMarkupHistorySnapshot())
+    }
+
+    private fun mergeSelectedMarkupLayers() {
+        val current = _uiState.value
+        val selectedIds = current.selectedMarkupLayerIds
+        if (selectedIds.size < 2) return
+        val selectedLayers = current.markupLayers.filter { it.id in selectedIds }
+        val target = selectedLayers.maxByOrNull { it.zOrder } ?: return
+        val mergedName = selectedLayers.joinToString(" + ") { it.name }.take(80)
+        markupHistory.record(current.toMarkupHistorySnapshot())
+        _uiState.value = syncVisibleHistoryFlags(current.copy(
+            markupLayers = current.markupLayers.map { layer ->
+                if (layer.id == target.id) layer.copy(name = mergedName, locked = selectedLayers.any { it.locked }, visible = selectedLayers.all { it.visible })
+                else layer
+            }.filter { it.id == target.id || it.id !in selectedIds },
+            markupStrokes = current.markupStrokes.map { stroke ->
+                if (stroke.layerId in selectedIds) stroke.copy(layerId = target.id) else stroke
+            },
+            markupTexts = current.markupTexts.map { text ->
+                if (text.layerId in selectedIds) text.copy(layerId = target.id) else text
+            },
+            activeMarkupLayerId = target.id,
+            selectedMarkupLayerIds = emptySet(),
+        ))
     }
 
     internal fun cancelMarkupSession() {

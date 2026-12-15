@@ -2089,6 +2089,8 @@ private fun CanvasPanel(
             MarkupSelectionActions(state, onAction, Modifier.align(Alignment.TopEnd)
                 .padding(top = statusBarTopDp + Dimens.CornerInset + 64.dp,
                     end = Dimens.CornerInset))
+            MarkupLayerPanel(state, onAction, Modifier.align(Alignment.CenterEnd)
+                .padding(end = Dimens.CornerInset, top = statusBarTopDp + 96.dp, bottom = 96.dp))
             if (showMarkupColors) {
                 MarkupColorPicker(state.markupColor,
                     onColor = { onAction(PockRefAction.SetMarkupColor(it)) },
@@ -2891,24 +2893,31 @@ internal fun SelectionBottomSheet(
         val mapInset = if (mapWidth > 0.dp) mapWidth + 8.dp else 0.dp
         val panelInset = if ((layerPanelExpanded || state.settingsSheetOpen) && maxWidth >= 680.dp) Dimens.CanvasSidePanelWidth + 72.dp else 0.dp
         if ((layerPanelExpanded || state.settingsSheetOpen) && maxWidth < 680.dp) return@BoxWithConstraints
-        val centerToolbar = maxWidth >= 600.dp
-        val startInset = Dimens.CornerInset + mapInset
+        val panelStart = Dimens.CornerInset + mapInset
         val segmentWidth = maxOf(48.dp, with(density) { 26.sp.toDp() } + 18.dp)
-        val inlineWidth = segmentWidth * 3 + 8.dp + 13.dp * actionGroups.size +
+        val inlineWidth = segmentWidth * 3 + 8.dp + SelectionModeDividerWidth +
+            13.dp * (actionGroups.size - 1).coerceAtLeast(0) +
             Dimens.MinTouchTarget * actionGroups.sumOf { it.size }
         val endInset = Dimens.CornerInset + when {
             panelInset > 0.dp -> panelInset
             maxWidth >= 960.dp -> {
-                val spareWidth = maxWidth - startInset - Dimens.CornerInset - inlineWidth
+                val spareWidth = maxWidth - panelStart - Dimens.CornerInset - inlineWidth
                 maxOf(selectionRailInset, minOf(mapInset, spareWidth))
             }
             else -> selectionRailInset
         }
+        // A single row can use the space below the overhanging minimap panel.
+        val footerStart = Dimens.CornerInset + minimapFooterWidth(state, maxWidth) + 8.dp
+        val footerSpace = maxWidth - footerStart - endInset
+        val useFooter = maxWidth < 600.dp && mapWidth > 0.dp &&
+            !hasGifControls && !posterizeControlsVisible && state.colorSample == null &&
+            footerSpace >= compactSelectionWidth && footerSpace < segmentWidth * 3 + 8.dp
+        val startInset = if (useFooter) footerStart else panelStart
         val availableToolbarWidth = (maxWidth - startInset - endInset).coerceAtLeast(0.dp)
         val posterizeWidth = 240.dp * LocalDensity.current.fontScale
         Column(
             modifier = Modifier
-                .align(if (centerToolbar) Alignment.BottomCenter else Alignment.BottomStart)
+                .align(Alignment.BottomCenter)
                 .padding(
                     start = startInset,
                     end = endInset,
@@ -2919,7 +2928,7 @@ internal fun SelectionBottomSheet(
                 .onSizeChanged { size ->
                     onChromeHeightChanged(with(density) { size.height.toDp() })
                 },
-            horizontalAlignment = if (centerToolbar) Alignment.CenterHorizontally else Alignment.Start,
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val gifImageId = selectedGifPlaybackImageId
@@ -5880,8 +5889,11 @@ private fun PockRefCanvas(
                         var transformStarted = false
                         var previousDistance = 0f
                         var previousPanCentroid = Offset.Zero
+                        var multiTouchMoved = false
+                        var maximumPointerCount = firstEvent.changes.count { it.pressed }
                         fun handleMarkupCanvasTransform(changes: List<PointerInputChange>) {
                             val activeChanges = changes.filter { it.pressed }
+                            maximumPointerCount = maxOf(maximumPointerCount, activeChanges.size)
                             if (activeChanges.size < 2) return
                             val p0 = activeChanges[0].position
                             val p1 = activeChanges[1].position
@@ -5903,12 +5915,14 @@ private fun PockRefCanvas(
                                 singleFingerPanEnabled = false,
                             )
                             if (panDelta != Offset.Zero) {
+                                multiTouchMoved = true
                                 enqueueCanvasPan(panDelta)
                             }
                             if (
                                 distanceDelta != 1f &&
                                 isGestureEnabled(currentState.gestureToggles, GestureId.PINCH_ZOOM)
                             ) {
+                                multiTouchMoved = true
                                 currentOnAction(PockRefAction.ZoomCanvas(distanceDelta, centroid))
                             }
                             previousDistance = distance
@@ -5928,6 +5942,12 @@ private fun PockRefCanvas(
                                 if (changes.none { it.pressed }) break
                             }
                             flushQueuedCanvasPan()
+                            if (!multiTouchMoved && System.currentTimeMillis() - downTime <= 280L) {
+                                val gestureId = if (maximumPointerCount >= 3) GestureId.THREE_FINGER_TAP else GestureId.TWO_FINGER_TAP
+                                if (isGestureEnabled(currentState.gestureToggles, gestureId)) {
+                                    currentOnAction(if (maximumPointerCount >= 3) PockRefAction.Redo else PockRefAction.Undo)
+                                }
+                            }
                             return@awaitEachGesture
                         }
                         currentOnAction(PockRefAction.BeginMarkupStroke(screenToMarkupWorld(downPos, s)))
@@ -5949,6 +5969,7 @@ private fun PockRefCanvas(
                                 if (!stylusGesture && changes.count { it.pressed } >= 2) {
                                     cancelled = true
                                     navigatingCanvas = true
+                                    maximumPointerCount = maxOf(maximumPointerCount, changes.count { it.pressed })
                                     currentOnAction(PockRefAction.CancelMarkupStroke)
                                     handleMarkupCanvasTransform(changes)
                                     changes.forEach { it.consume() }
@@ -5981,6 +6002,12 @@ private fun PockRefCanvas(
                                 )
                             }
                             flushQueuedCanvasPan()
+                            if (navigatingCanvas && !multiTouchMoved && System.currentTimeMillis() - downTime <= 280L) {
+                                val gestureId = if (maximumPointerCount >= 3) GestureId.THREE_FINGER_TAP else GestureId.TWO_FINGER_TAP
+                                if (isGestureEnabled(currentState.gestureToggles, gestureId)) {
+                                    currentOnAction(if (maximumPointerCount >= 3) PockRefAction.Redo else PockRefAction.Undo)
+                                }
+                            }
                             completed = true
                         } finally {
                             if (!completed) currentOnAction(PockRefAction.CancelMarkupStroke)
@@ -8642,9 +8669,12 @@ private fun PockRefCanvas(
         }
 
         if (state.markupVisible) {
-            val strokes = state.markupStrokes.associateBy { it.id }
-            val texts = state.markupTexts.associateBy { it.id }
-            (state.markupStrokes.map { it.zOrder to it.id } + state.markupTexts.map { it.zOrder to it.id })
+            val visibleMarkupLayers = state.markupLayers.filter { it.visible }.map { it.id }.toSet()
+            val strokes = state.markupStrokes.filter { it.layerId in visibleMarkupLayers }
+                .associateBy { it.id }
+            val texts = state.markupTexts.filter { it.layerId in visibleMarkupLayers }
+                .associateBy { it.id }
+            (strokes.values.map { it.zOrder to it.id } + texts.values.map { it.zOrder to it.id })
                 .sortedBy { it.first }.forEach { (_, id) ->
                     val markupOffset = renderCanvasOffset + if (id in state.transientDragMarkupIds) {
                         state.transientDragDelta * state.canvasScale

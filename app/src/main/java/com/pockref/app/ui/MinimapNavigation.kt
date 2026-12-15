@@ -45,10 +45,13 @@ private val navigationWidth = mapButtonWidth + 13.dp + zoomButtonWidth
 
 internal val selectionRailInset = Dimens.BottomPanelChromeSize + 8.dp
 
+internal fun minimapFooterWidth(state: PockRefUiState, width: Dp): Dp =
+    if (width < compactWidth && state.minimapCollapsed) mapButtonWidth else navigationWidth
+
 /** Width only. The caller owns the outer corner inset and the toolbar gap. */
 internal fun minimapReservedWidth(state: PockRefUiState, maxWidth: Dp, maxHeight: Dp): Dp {
     if (state.images.isEmpty() || maxWidth < 320.dp || maxHeight < 320.dp) return 0.dp
-    val footer = if (maxWidth < compactWidth && state.minimapCollapsed) mapButtonWidth else navigationWidth
+    val footer = minimapFooterWidth(state, maxWidth)
     if (state.minimapCollapsed) return footer
     val panel = when {
         state.minimapDisplayMode == MinimapDisplayMode.MINIMAP -> MINIMAP_PANEL_MAX_DP

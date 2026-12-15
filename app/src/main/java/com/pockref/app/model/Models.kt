@@ -127,6 +127,7 @@ data class CanvasMarkupStroke(
     val locked: Boolean = false,
     val zOrder: Int = 0,
     val sourceJson: String? = null,
+    val layerId: String = MarkupDocument.DEFAULT_LAYER_ID,
 ) {
     val isRenderable: Boolean get() = points.size >= 2 ||
         (points.size == 1 && kind in setOf("pen", "highlighter"))
@@ -145,6 +146,7 @@ data class CanvasMarkupText(
     val boxSize: Size2D? = null,
     val sourceJson: String? = null,
     val textPadding: Float = 0f,
+    val layerId: String = MarkupDocument.DEFAULT_LAYER_ID,
 )
 
 /**
@@ -583,6 +585,9 @@ data class PockRefScene(
     val markupTexts: List<CanvasMarkupText> = emptyList(),
     val markupSourceMetadata: String? = null,
     val markupCompatibilityWarning: String? = null,
+    /** Layer metadata for the vector markup migration target. */
+    val markupLayers: List<MarkupLayer> = listOf(MarkupLayer()),
+    val activeMarkupLayerId: String = MarkupDocument.DEFAULT_LAYER_ID,
     /**
      * Default horizontal / vertical spacing (in scene units) used by
      * auto-layout. The desktop .pur format does not standardize a
@@ -889,6 +894,9 @@ data class PockRefUiState(
     val markupTexts: List<CanvasMarkupText> = emptyList(),
     val markupSourceMetadata: String? = null,
     val markupCompatibilityWarning: String? = null,
+    val markupLayers: List<MarkupLayer> = listOf(MarkupLayer()),
+    val activeMarkupLayerId: String = MarkupDocument.DEFAULT_LAYER_ID,
+    val selectedMarkupLayerIds: Set<String> = emptySet(),
     val markupModeActive: Boolean = false,
     val markupTool: CanvasMarkupTool = CanvasMarkupTool.PEN,
     val markupColor: Color = Color(0xFFE53935),
@@ -1758,6 +1766,8 @@ fun PockRefUiState.toScene(): PockRefScene = PockRefScene(
     markupTexts = if (markupModeActive) markupSessionBaseTexts ?: markupTexts else markupTexts,
     markupSourceMetadata = markupSourceMetadata,
     markupCompatibilityWarning = markupCompatibilityWarning,
+    markupLayers = markupLayers,
+    activeMarkupLayerId = activeMarkupLayerId,
     defaultSpacing = sceneDefaultSpacing,
     defaultAlignment = sceneDefaultAlignment,
 )
