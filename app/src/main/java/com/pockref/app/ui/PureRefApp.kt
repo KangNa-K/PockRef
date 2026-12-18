@@ -10122,8 +10122,8 @@ internal fun canvasPanDeltaForPointerCount(
     centroid: Offset,
     singleFingerPanEnabled: Boolean,
 ): Offset {
-    val allowedPointerCount = if (singleFingerPanEnabled) 1 else 2
-    return if (pointerCount == allowedPointerCount) centroid - previousCentroid else Offset.Zero
+    val canPan = pointerCount == 2 || (pointerCount == 1 && singleFingerPanEnabled)
+    return if (canPan) centroid - previousCentroid else Offset.Zero
 }
 
 internal fun shouldSkipFrozenCanvasPointerWork(
