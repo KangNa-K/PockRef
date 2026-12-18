@@ -1,9 +1,9 @@
 {
-  "versionCode": 66,
-  "versionName": "2.6.6",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/882674362",
-  "sha256": "c3eed701e26e65038e62f1060e013a086e2731721733a7a8b6b21d5e8f799dfe",
+  "versionCode": 67,
+  "versionName": "2.6.7",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/900700309",
+  "sha256": "162f32705eb62df6459f84d07daf6feb5b04e5bccdaba0e21695db4132819782",
   "size": 3693774,
-  "notes": "# PockRef 2.6.6\n\n- 重构标记引擎，统一笔画、形状和文本的可编辑对象模型。\n- 增加标记图层的实时缩略图、显隐、锁定、删除和合并操作。\n- 修复图层删除按钮布局和选中图层高亮颜色异常。\n- 优化画笔稳定器、双指画布手势、撤销重做以及旧标记数据迁移。\n- 保留 PureRef 桌面兼容覆盖层和 PockRef 私有矢量标记数据。\n",
-  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.6.6"
+  "notes": "# PockRef 2.6.7\n\n- 修复开启「单指移动画布」后双指拖动无法继续移动画布的问题。\n- 开启时支持单指拖动空白处和双指拖动移动画布，关闭时仍支持双指拖动。\n",
+  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.6.7"
 }
