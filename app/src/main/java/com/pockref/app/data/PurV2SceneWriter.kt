@@ -372,6 +372,7 @@ internal class PurV2SceneWriter(
             scene.markupSourceMetadata,
             scene.markupLayers,
             scene.activeMarkupLayerId,
+            scene.watermark,
         ).apply {
             put("version", 2)
             put("displayName", scene.name)

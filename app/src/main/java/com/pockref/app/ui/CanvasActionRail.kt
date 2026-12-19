@@ -18,6 +18,7 @@ internal fun BoxScope.CanvasActionRail(
     onAction: (PockRefAction) -> Unit,
     onSaveScene: () -> Unit,
     onExportCanvas: () -> Unit,
+    onOpenWatermark: () -> Unit,
     settingsOpen: Boolean,
     layersOpen: Boolean,
     showLayerButton: Boolean,
@@ -40,6 +41,7 @@ internal fun BoxScope.CanvasActionRail(
             })
             if (showLayerButton) add(SheetActionSpec(Icons.Outlined.Layers, "图层", layersOpen, onClick = onOpenLayers))
             add(SheetActionSpec(CanvasToolIcons.Export, "导出画布", false, onClick = onExportCanvas))
+            add(SheetActionSpec(Icons.Outlined.Image, "水印", false, onClick = onOpenWatermark))
             add(SheetActionSpec(Icons.Outlined.Save, "保存画布", false, onClick = onSaveScene))
             add(SheetActionSpec(Icons.Outlined.Settings, "设置", settingsOpen) {
                 onAction(PockRefAction.SetSettingsSheetOpen(!settingsOpen))

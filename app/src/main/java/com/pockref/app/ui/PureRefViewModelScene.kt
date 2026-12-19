@@ -630,6 +630,8 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                     markupTexts = scene.markupTexts,
                     markupSourceMetadata = scene.markupSourceMetadata,
                     markupCompatibilityWarning = scene.markupCompatibilityWarning,
+                    watermark = scene.watermark,
+                    watermarkSheetOpen = false,
                     markupLayers = scene.markupLayers,
                     activeMarkupLayerId = scene.activeMarkupLayerId,
                     sceneDefaultSpacing = scene.defaultSpacing,
@@ -693,6 +695,8 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                 markupTexts = scene.markupTexts,
                     markupSourceMetadata = scene.markupSourceMetadata,
                     markupCompatibilityWarning = scene.markupCompatibilityWarning,
+                watermark = scene.watermark,
+                watermarkSheetOpen = false,
                     markupLayers = scene.markupLayers,
                     activeMarkupLayerId = scene.activeMarkupLayerId,
                 sceneDefaultSpacing = scene.defaultSpacing,
@@ -2011,6 +2015,8 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                 selectedMarkupLayerIds = emptySet(),
                 markupSourceMetadata = null,
                 markupCompatibilityWarning = null,
+                watermark = null,
+                watermarkSheetOpen = false,
                 markupVisible = true,
                 markupModeActive = false,
                 draftMarkupStroke = null,
@@ -2175,7 +2181,9 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         } else {
             emptyList()
         }
-        if (images.isEmpty() && markupStrokes.isEmpty() && markupTexts.isEmpty()) {
+        val watermark = state.watermark?.takeIf { it.enabled && it.imageBytes.isNotEmpty() }
+        val watermarkOnly = images.isEmpty() && markupStrokes.isEmpty() && markupTexts.isEmpty() && watermark != null
+        if (images.isEmpty() && markupStrokes.isEmpty() && markupTexts.isEmpty() && watermark == null) {
             if (selectionOnly) {
                 mainVm.reportError("没有可导出的选中图片")
             }
@@ -2338,8 +2346,15 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                     if (minX == Float.MAX_VALUE || minY == Float.MAX_VALUE ||
                         maxX == -Float.MAX_VALUE || maxY == -Float.MAX_VALUE
                     ) {
-                        Log.w("ExportCanvas", "no images decoded; aborting")
-                        return@withContext
+                        if (watermarkOnly) {
+                            minX = 0f
+                            minY = 0f
+                            maxX = state.canvasViewportSize.width.coerceAtLeast(1f)
+                            maxY = state.canvasViewportSize.height.coerceAtLeast(1f)
+                        } else {
+                            Log.w("ExportCanvas", "no images decoded; aborting")
+                            return@withContext
+                        }
                     }
 
                     // V_NOW (2026-06-08 user feedback "导出的画布图片
@@ -2629,6 +2644,30 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                         canvas.translate(-minX, -minY)
                         SharedMarkupRenderer.draw(canvas, markupStrokes, markupTexts)
                     } finally { canvas.restoreToCount(markupSave) }
+
+                    if (watermark != null) {
+                        val watermarkBitmap = WatermarkRenderer.decode(
+                            watermark.imageBytes,
+                            maxDimension = 4096,
+                        )
+                        if (watermarkBitmap != null) {
+                            try {
+                                WatermarkRenderer.draw(
+                                    canvas = canvas,
+                                    bitmap = watermarkBitmap,
+                                    watermark = watermark,
+                                    bounds = android.graphics.RectF(
+                                        0f,
+                                        0f,
+                                        outputWidth.toFloat(),
+                                        outputHeight.toFloat(),
+                                    ),
+                                )
+                            } finally {
+                                if (!watermarkBitmap.isRecycled) watermarkBitmap.recycle()
+                            }
+                        }
+                    }
 
                     // Write PNG to URI
                     val resolver = mainVm.contentResolver

@@ -362,6 +362,7 @@ class PurFileParser {
                     markupStrokes = shared?.strokes ?: emptyList(),
                     markupSourceMetadata = privateMetadata?.toString(),
                     markupCompatibilityWarning = shared?.warning,
+                    watermark = shared?.watermark,
                     defaultSpacing = readV2DefaultSpacing(privateMetadata),
                     defaultAlignment = readV2DefaultAlignment(privateMetadata),
                 )

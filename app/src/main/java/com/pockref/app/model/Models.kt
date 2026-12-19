@@ -149,6 +149,28 @@ data class CanvasMarkupText(
     val layerId: String = MarkupDocument.DEFAULT_LAYER_ID,
 )
 
+enum class WatermarkMode {
+    TILED,
+    CENTER,
+    FULL_SCREEN,
+}
+
+/** A scene-level image watermark rendered in screen space over the canvas. */
+data class CanvasWatermark(
+    val imageBytes: ByteArray = ByteArray(0),
+    val mimeType: String = "image/png",
+    val name: String = "watermark.png",
+    val enabled: Boolean = true,
+    val mode: WatermarkMode = WatermarkMode.TILED,
+    val opacity: Float = 0.22f,
+    /** Relative size. For tiled/center modes, 1.0 fills the shorter edge. */
+    val scale: Float = 0.28f,
+    val rotationDegrees: Float = -25f,
+    val spacingX: Float = 48f,
+    val spacingY: Float = 48f,
+    val locked: Boolean = true,
+)
+
 /**
  * Legacy format contract retained for compatibility with older internal
  * callers. The selected-image export UI no longer exposes a format choice:
@@ -585,6 +607,7 @@ data class PockRefScene(
     val markupTexts: List<CanvasMarkupText> = emptyList(),
     val markupSourceMetadata: String? = null,
     val markupCompatibilityWarning: String? = null,
+    val watermark: CanvasWatermark? = null,
     /** Layer metadata for the vector markup migration target. */
     val markupLayers: List<MarkupLayer> = listOf(MarkupLayer()),
     val activeMarkupLayerId: String = MarkupDocument.DEFAULT_LAYER_ID,
@@ -894,6 +917,8 @@ data class PockRefUiState(
     val markupTexts: List<CanvasMarkupText> = emptyList(),
     val markupSourceMetadata: String? = null,
     val markupCompatibilityWarning: String? = null,
+    val watermark: CanvasWatermark? = null,
+    val watermarkSheetOpen: Boolean = false,
     val markupLayers: List<MarkupLayer> = listOf(MarkupLayer()),
     val activeMarkupLayerId: String = MarkupDocument.DEFAULT_LAYER_ID,
     val selectedMarkupLayerIds: Set<String> = emptySet(),
@@ -1766,6 +1791,7 @@ fun PockRefUiState.toScene(): PockRefScene = PockRefScene(
     markupTexts = if (markupModeActive) markupSessionBaseTexts ?: markupTexts else markupTexts,
     markupSourceMetadata = markupSourceMetadata,
     markupCompatibilityWarning = markupCompatibilityWarning,
+    watermark = watermark,
     markupLayers = markupLayers,
     activeMarkupLayerId = activeMarkupLayerId,
     defaultSpacing = sceneDefaultSpacing,
@@ -1773,7 +1799,8 @@ fun PockRefUiState.toScene(): PockRefScene = PockRefScene(
 )
 
 internal val PockRefUiState.hasSceneContent: Boolean
-    get() = images.isNotEmpty() || markupStrokes.isNotEmpty() || markupTexts.isNotEmpty()
+    get() = images.isNotEmpty() || markupStrokes.isNotEmpty() || markupTexts.isNotEmpty() ||
+        watermark?.imageBytes?.isNotEmpty() == true
 
 internal val PockRefUiState.isCanvasOpen: Boolean
     get() = blankCanvasOpen || hasSceneContent

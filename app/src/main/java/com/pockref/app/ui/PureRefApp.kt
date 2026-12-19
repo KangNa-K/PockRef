@@ -682,6 +682,9 @@ internal fun PockRefApp(
     val importLauncher = rememberLauncherForActivityResult(OpenMultipleDocuments()) { uris ->
         onAction(PockRefAction.ImportImages(uris))
     }
+    val watermarkImageLauncher = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+        if (uri != null) onAction(PockRefAction.SelectWatermarkImage(uri))
+    }
     // Hoisted context: needed by the camera launcher to
     // resolve content URIs and clean up orphan temp files
     // when the user cancels the camera.
@@ -1573,6 +1576,7 @@ internal fun PockRefApp(
                         },
                         onSaveScene = onSaveScene,
                         onExportCanvas = exportWholeCanvas,
+                        onOpenWatermark = { onAction(PockRefAction.OpenWatermarkSheet) },
                         settingsOpen = state.settingsSheetOpen,
                         layersOpen = layerPanelExpanded,
                         showLayerButton = chromePolicy.showLayerPanel,
@@ -1931,6 +1935,13 @@ internal fun PockRefApp(
                     onDismiss = { onAction(PockRefAction.CancelMarkupText) },
                 )
             }
+            WatermarkSheet(
+                state = state,
+                onAction = onAction,
+                onPickImage = {
+                    watermarkImageLauncher.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+                },
+            )
         }
         // V4: hover-magnifier overlay. LAST child of the
         // OUTER Box (was previously inside [CanvasPanel]'s
@@ -5773,6 +5784,22 @@ private fun PockRefCanvas(
         }
     }
 
+    val watermarkBitmap = remember(
+        state.watermark?.imageBytes?.size,
+        state.watermark?.imageBytes?.contentHashCode(),
+    ) {
+        state.watermark?.imageBytes?.takeIf { it.isNotEmpty() }?.let { bytes ->
+            WatermarkRenderer.decode(bytes)
+        }
+    }
+    DisposableEffect(watermarkBitmap) {
+        onDispose {
+            if (watermarkBitmap != null && !watermarkBitmap.isRecycled) {
+                watermarkBitmap.recycle()
+            }
+        }
+    }
+
     Box(modifier = modifier) {
         Canvas(
             modifier = Modifier
@@ -8577,6 +8604,17 @@ private fun PockRefCanvas(
                     transientDragDelta = state.transientDragDelta,
                     drawBackground = false,
                     drawOutline = true,
+                )
+            }
+        }
+
+        if (state.watermark?.enabled == true && watermarkBitmap != null) {
+            drawIntoCanvas { target ->
+                WatermarkRenderer.draw(
+                    canvas = target.nativeCanvas,
+                    bitmap = watermarkBitmap,
+                    watermark = state.watermark,
+                    bounds = RectF(0f, 0f, size.width, size.height),
                 )
             }
         }

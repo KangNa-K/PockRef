@@ -1,6 +1,7 @@
 package com.pockref.app.ui
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
@@ -27,6 +28,7 @@ import com.pockref.app.data.SceneImageDecoder
 import com.pockref.app.model.BackgroundPreset
 import com.pockref.app.model.CanvasMarkupTool
 import com.pockref.app.model.CanvasMarkupStroke
+import com.pockref.app.model.CanvasWatermark
 import com.pockref.app.model.PockRefScene
 import com.pockref.app.model.decodeRecentScenes
 import com.pockref.app.model.PockRefUiState
@@ -36,6 +38,7 @@ import com.pockref.app.model.SceneImage
 import com.pockref.app.model.hasSceneContent
 import com.pockref.app.model.toScene
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -76,6 +79,9 @@ import kotlinx.coroutines.withContext
 internal const val MIN_CANVAS_SCALE: Float = 0.02f
 internal const val MAX_CANVAS_SCALE: Float = 40f
 internal const val MAX_CANVAS_PAN_STEP_PX: Float = 200f
+private const val MAX_WATERMARK_SOURCE_BYTES = 64 * 1024 * 1024
+private const val MAX_WATERMARK_STORED_BYTES = 24 * 1024 * 1024
+private const val MAX_WATERMARK_DIMENSION = 2048
 
 /**
  * Some DocumentsProvider implementations wrap a missing document in an
@@ -267,6 +273,8 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
     internal var backupDir: File? = null
     internal var untitledCounter: Int = 0
     private var sceneOperationToken: Long = 0L
+    private var watermarkAdjustmentActive = false
+    private var watermarkAdjustmentUndoRecorded = false
 
     internal fun beginSceneOperation(): Long {
         sceneOperationToken += 1L
@@ -706,7 +714,106 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
             sb.append(text.color.value)
             sb.append(text.fontSize.toBits())
         }
+        scene.watermark?.let { watermark ->
+            sb.append(watermark.enabled)
+            sb.append(watermark.mode.name)
+            sb.append(watermark.opacity.toBits())
+            sb.append(watermark.scale.toBits())
+            sb.append(watermark.rotationDegrees.toBits())
+            sb.append(watermark.spacingX.toBits())
+            sb.append(watermark.spacingY.toBits())
+            sb.append(watermark.mimeType)
+            sb.append(watermark.name)
+            sb.append(watermark.imageBytes.size)
+            sb.append(watermark.imageBytes.contentHashCode())
+        }
         return sb.toString().hashCode().toString(16)
+    }
+
+    private fun updateWatermark(transform: (CanvasWatermark?) -> CanvasWatermark?) {
+        val before = _uiState.value
+        val afterWatermark = transform(before.watermark)
+        if (before.watermark === afterWatermark) return
+        if (!watermarkAdjustmentActive || !watermarkAdjustmentUndoRecorded) {
+            recordUndoState()
+            watermarkAdjustmentUndoRecorded = watermarkAdjustmentActive
+        }
+        _uiState.update { it.copy(watermark = afterWatermark) }
+        notifyContentChanged()
+    }
+
+    private fun beginWatermarkAdjustment() {
+        if (!watermarkAdjustmentActive) {
+            watermarkAdjustmentActive = true
+            watermarkAdjustmentUndoRecorded = false
+        }
+    }
+
+    private fun endWatermarkAdjustment() {
+        watermarkAdjustmentActive = false
+        watermarkAdjustmentUndoRecorded = false
+    }
+
+    private fun readWatermarkImage(uri: Uri): Pair<ByteArray, String>? {
+        val rawBytes = contentResolver.openInputStream(uri)?.use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            var totalBytes = 0
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (count == 0) continue
+                totalBytes += count
+                require(totalBytes <= MAX_WATERMARK_SOURCE_BYTES) {
+                    "水印图片超过 ${MAX_WATERMARK_SOURCE_BYTES / (1024 * 1024)} MB"
+                }
+                output.write(buffer, 0, count)
+            }
+            output.toByteArray()
+        } ?: return null
+
+        val bitmap = WatermarkRenderer.decode(rawBytes, MAX_WATERMARK_DIMENSION) ?: return null
+        return try {
+            ByteArrayOutputStream().use { output ->
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                    "水印图片编码失败"
+                }
+                val normalizedBytes = output.toByteArray()
+                require(normalizedBytes.size <= MAX_WATERMARK_STORED_BYTES) {
+                    "水印图片压缩后仍超过 ${MAX_WATERMARK_STORED_BYTES / (1024 * 1024)} MB"
+                }
+                normalizedBytes to "image/png"
+            }
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+    }
+
+    private fun selectWatermarkImage(uri: Uri) {
+        viewModelScope.launch {
+            val decoded = try {
+                withContext(Dispatchers.IO) {
+                    readWatermarkImage(uri)
+                }
+            } catch (error: Throwable) {
+                reportError("读取水印图片失败: ${error.message ?: error.javaClass.simpleName}", error)
+                return@launch
+            }
+            if (decoded == null) {
+                reportError("水印图片无法读取或不是有效图片")
+                return@launch
+            }
+            val (bytes, mimeType) = decoded
+            val name = queryDisplayNameSync(uri) ?: "watermark.png"
+            updateWatermark {
+                CanvasWatermark(
+                    imageBytes = bytes,
+                    mimeType = mimeType,
+                    name = name,
+                    enabled = true,
+                )
+            }
+        }
     }
 
     internal fun notifyContentChanged() {
@@ -1485,6 +1592,37 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
             PockRefAction.ToggleMarkupVisibility -> _uiState.update {
                 it.copy(markupVisible = !it.markupVisible)
             }
+            PockRefAction.OpenWatermarkSheet -> _uiState.update {
+                it.copy(watermarkSheetOpen = true)
+            }
+            PockRefAction.CloseWatermarkSheet -> _uiState.update {
+                it.copy(watermarkSheetOpen = false)
+            }
+            is PockRefAction.SelectWatermarkImage -> selectWatermarkImage(action.uri)
+            PockRefAction.BeginWatermarkAdjustment -> beginWatermarkAdjustment()
+            PockRefAction.EndWatermarkAdjustment -> endWatermarkAdjustment()
+            PockRefAction.ToggleWatermark -> updateWatermark { watermark ->
+                watermark?.copy(enabled = !watermark.enabled)
+            }
+            is PockRefAction.SetWatermarkMode -> updateWatermark { watermark ->
+                watermark?.copy(mode = action.mode)
+            }
+            is PockRefAction.SetWatermarkOpacity -> updateWatermark { watermark ->
+                watermark?.copy(opacity = action.opacity.coerceIn(0f, 1f))
+            }
+            is PockRefAction.SetWatermarkScale -> updateWatermark { watermark ->
+                watermark?.copy(scale = action.scale.coerceIn(0.01f, 4f))
+            }
+            is PockRefAction.SetWatermarkRotation -> updateWatermark { watermark ->
+                watermark?.copy(rotationDegrees = action.rotation)
+            }
+            is PockRefAction.SetWatermarkSpacing -> updateWatermark { watermark ->
+                watermark?.copy(
+                    spacingX = action.horizontal.coerceAtLeast(0f),
+                    spacingY = action.vertical.coerceAtLeast(0f),
+                )
+            }
+            PockRefAction.ClearWatermark -> updateWatermark { null }
             PockRefAction.BeginRenameScene -> _uiState.update {
                 it.copy(renameDialogValue = SceneNaming.sanitizeForStorage(it.sceneName))
             }

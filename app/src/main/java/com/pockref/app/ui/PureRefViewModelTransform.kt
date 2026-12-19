@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.pockref.app.model.AngleSnapGuide
 import com.pockref.app.model.CanvasMarkupStroke
 import com.pockref.app.model.CanvasMarkupText
+import com.pockref.app.model.CanvasWatermark
 import com.pockref.app.model.ColorAdjust
 import com.pockref.app.model.SelectionFlash
 import com.pockref.app.model.PockRefUiState
@@ -150,6 +151,7 @@ internal sealed interface HistoryEntry {
         val markupTexts: List<CanvasMarkupText>,
         val markupSourceMetadata: String? = null,
         val markupCompatibilityWarning: String? = null,
+        val watermark: CanvasWatermark? = null,
     ) : HistoryEntry
 
     data class Diff(val diff: SceneDiff) : HistoryEntry
@@ -361,6 +363,7 @@ internal fun PockRefUiState.toHistoryEntry(): HistoryEntry.Snapshot =
         markupTexts = markupTexts,
         markupSourceMetadata = markupSourceMetadata,
         markupCompatibilityWarning = markupCompatibilityWarning,
+        watermark = watermark,
     )
 
 /**
@@ -2010,6 +2013,7 @@ class PockRefViewModelTransform(private val mainVm: PockRefViewModel) {
                         markupTexts = entry.markupTexts,
                         markupSourceMetadata = entry.markupSourceMetadata,
                         markupCompatibilityWarning = entry.markupCompatibilityWarning,
+                        watermark = entry.watermark,
                         markupModeActive = false,
                         draftMarkupStroke = null,
                         markupSessionBaseStrokes = null,

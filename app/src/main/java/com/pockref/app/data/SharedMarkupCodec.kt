@@ -1,15 +1,21 @@
 package com.pockref.app.data
 
+import android.util.Base64
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.pockref.app.model.CanvasMarkupStroke
 import com.pockref.app.model.CanvasMarkupText
+import com.pockref.app.model.CanvasWatermark
 import com.pockref.app.model.MarkupLayer
 import com.pockref.app.model.MarkupDocument
 import com.pockref.app.model.Size2D
+import com.pockref.app.model.WatermarkMode
 import org.json.JSONArray
 import org.json.JSONObject
+
+private const val MAX_WATERMARK_BYTES = 24 * 1024 * 1024
+private const val MAX_WATERMARK_BASE64_LENGTH = 33_554_432
 
 /** Apple Codable geometry uses arrays: CGPoint [x,y], CGRect [[x,y],[w,h]]. */
 internal object SharedMarkupCodec {
@@ -20,6 +26,7 @@ internal object SharedMarkupCodec {
         val layers: List<MarkupLayer> = listOf(MarkupLayer()),
         val activeLayerId: String = MarkupDocument.DEFAULT_LAYER_ID,
         val warning: String? = null,
+        val watermark: CanvasWatermark? = null,
     )
 
     fun decode(metadata: JSONObject): Decoded? {
@@ -27,9 +34,21 @@ internal object SharedMarkupCodec {
             metadata.optJSONObject("annotationDocument") != null) { "标记文档不是有效对象" }
         val document = metadata.optJSONObject("annotationDocument") ?: return if (
             !metadata.isNull("paperKitMarkup") || !metadata.isNull("markupLayer")
-        ) Decoded(emptyList(), emptyList(), warning = "此文件包含未转换的 iOS 原生标记，请在 iOS 转换后编辑") else null
+        ) Decoded(
+            emptyList(),
+            emptyList(),
+            warning = "此文件包含未转换的 iOS 原生标记，请在 iOS 转换后编辑",
+            watermark = decodeWatermark(metadata.optJSONObject("watermark")),
+        ) else null
         val schemaVersion = document.optInt("schemaVersion", 1)
-        if (schemaVersion !in 1..MarkupDocument.CURRENT_SCHEMA_VERSION) return Decoded(emptyList(), emptyList(), warning = "暂不支持此标记文档版本，请保留原文件")
+        if (schemaVersion !in 1..MarkupDocument.CURRENT_SCHEMA_VERSION) {
+            return Decoded(
+                emptyList(),
+                emptyList(),
+                warning = "暂不支持此标记文档版本，请保留原文件",
+                watermark = decodeWatermark(metadata.optJSONObject("watermark")),
+            )
+        }
         val layers = decodeLayers(document)
         val layerIds = layers.first.map { it.id }.toSet()
         val fallbackLayerId = layers.first.first().id
@@ -94,7 +113,7 @@ internal object SharedMarkupCodec {
             opaquePaper || opaquePencil -> "此文件包含尚未转换的 iOS 原生标记，请先在支持的 iOS 版本导出可编辑标记"
             unsupported -> "此文件含尚不支持的标记对象，已保留原始数据，暂不可编辑"
             else -> null
-        })
+        }, decodeWatermark(metadata.optJSONObject("watermark")))
     }
 
     fun document(strokes: List<CanvasMarkupStroke>, texts: List<CanvasMarkupText>, original: JSONObject? = null): JSONObject {
@@ -134,10 +153,15 @@ internal object SharedMarkupCodec {
         source: String?,
         layers: List<MarkupLayer> = listOf(MarkupLayer()),
         activeLayerId: String = MarkupDocument.DEFAULT_LAYER_ID,
+        watermark: CanvasWatermark? = null,
     ): JSONObject {
         val root = source?.let(::JSONObject) ?: JSONObject()
         // Unsupported archives must remain byte-for-byte semantically intact until migrated.
-        if (source != null && decode(root)?.warning != null) return root
+        if (source != null && decode(root)?.warning != null) {
+            if (watermark == null) root.remove("watermark")
+            else root.put("watermark", encodeWatermark(watermark))
+            return root
+        }
         val decoded = decode(root)
         val requestedLayers = layers.ifEmpty { listOf(MarkupLayer()) }
         val annotationSource = root.optJSONObject("annotationDocument")
@@ -147,7 +171,8 @@ internal object SharedMarkupCodec {
             annotationSource?.optInt("schemaVersion", 1) == MarkupDocument.CURRENT_SCHEMA_VERSION &&
             annotationSource.has("layers") &&
             decoded.strokes == strokes && decoded.texts == texts &&
-            sourceLayers == requestedLayers && sourceActiveLayer == activeLayerId
+            sourceLayers == requestedLayers && sourceActiveLayer == activeLayerId &&
+            watermarksEqual(decoded.watermark, watermark)
         if (hasCurrentDocument) return root
         val annotation = document(strokes, texts, root.optJSONObject("annotationDocument"))
         annotation.put("layers", JSONArray(requestedLayers.map { layer ->
@@ -162,7 +187,66 @@ internal object SharedMarkupCodec {
         }))
         annotation.put("activeLayerId", activeLayerId)
         root.put("annotationDocument", annotation)
+        if (watermark == null) {
+            root.remove("watermark")
+        } else {
+            root.put("watermark", encodeWatermark(watermark))
+        }
         return root
+    }
+
+    private fun encodeWatermark(watermark: CanvasWatermark): JSONObject = JSONObject().apply {
+        put("mimeType", watermark.mimeType)
+        put("name", watermark.name)
+        put("enabled", watermark.enabled)
+        put("mode", watermark.mode.name)
+        put("opacity", watermark.opacity.coerceIn(0f, 1f))
+        put("scale", watermark.scale.coerceIn(0.01f, 4f))
+        put("rotationDegrees", watermark.rotationDegrees)
+        put("spacingX", watermark.spacingX.coerceAtLeast(0f))
+        put("spacingY", watermark.spacingY.coerceAtLeast(0f))
+        put("locked", watermark.locked)
+        put("imageBase64", Base64.encodeToString(watermark.imageBytes, Base64.NO_WRAP))
+    }
+
+    private fun decodeWatermark(value: JSONObject?): CanvasWatermark? {
+        if (value == null) return null
+        val encoded = value.optString("imageBase64")
+        if (encoded.isBlank()) return null
+        require(encoded.length <= MAX_WATERMARK_BASE64_LENGTH) { "水印图片数据超出安全限制" }
+        val bytes = runCatching { Base64.decode(encoded, Base64.DEFAULT) }.getOrNull()
+            ?.also { require(it.size <= MAX_WATERMARK_BYTES) { "水印图片数据超出安全限制" } }
+            ?.takeIf { it.isNotEmpty() } ?: return null
+        val mode = runCatching { WatermarkMode.valueOf(value.optString("mode", WatermarkMode.TILED.name)) }
+            .getOrDefault(WatermarkMode.TILED)
+        return CanvasWatermark(
+            imageBytes = bytes,
+            mimeType = value.optString("mimeType", "image/png"),
+            name = value.optString("name", "watermark.png"),
+            enabled = value.optBoolean("enabled", true),
+            mode = mode,
+            opacity = value.optDouble("opacity", 0.22).toFloat().coerceIn(0f, 1f),
+            scale = value.optDouble("scale", 0.28).toFloat().coerceIn(0.01f, 4f),
+            rotationDegrees = value.optDouble("rotationDegrees", -25.0).toFloat(),
+            spacingX = value.optDouble("spacingX", 48.0).toFloat().coerceAtLeast(0f),
+            spacingY = value.optDouble("spacingY", 48.0).toFloat().coerceAtLeast(0f),
+            locked = value.optBoolean("locked", true),
+        )
+    }
+
+    private fun watermarksEqual(first: CanvasWatermark?, second: CanvasWatermark?): Boolean {
+        if (first == null || second == null) return first == null && second == null
+        return first.mimeType == second.mimeType &&
+            first.name == second.name &&
+            first.enabled == second.enabled &&
+            first.mode == second.mode &&
+            first.opacity == second.opacity &&
+            first.scale == second.scale &&
+            first.rotationDegrees == second.rotationDegrees &&
+            first.spacingX == second.spacingX &&
+            first.spacingY == second.spacingY &&
+            first.locked == second.locked &&
+            first.imageBytes.contentEquals(second.imageBytes)
     }
 
     private fun decodeLayers(document: JSONObject): Pair<List<MarkupLayer>, String> {

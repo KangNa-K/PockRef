@@ -91,6 +91,7 @@ class PurSceneCodec {
             scene.markupSourceMetadata,
             scene.markupLayers,
             scene.activeMarkupLayerId,
+            scene.watermark,
         ).toString())
     }
 
@@ -1260,6 +1261,7 @@ class PurSceneCodec {
             markupLayers = shared?.layers ?: listOf(com.pockref.app.model.MarkupLayer()),
             activeMarkupLayerId = shared?.activeLayerId ?: com.pockref.app.model.MarkupDocument.DEFAULT_LAYER_ID,
             markupCompatibilityWarning = shared?.warning,
+            watermark = shared?.watermark,
             defaultSpacing = defaultSpacing,
             defaultAlignment = defaultAlignment,
         )
@@ -1357,6 +1359,7 @@ class PurSceneCodec {
             markupLayers = shared?.layers ?: listOf(com.pockref.app.model.MarkupLayer()),
             activeMarkupLayerId = shared?.activeLayerId ?: com.pockref.app.model.MarkupDocument.DEFAULT_LAYER_ID,
             markupCompatibilityWarning = shared?.warning,
+            watermark = shared?.watermark,
             defaultSpacing = defaultSpacing,
             defaultAlignment = defaultAlignment,
         )

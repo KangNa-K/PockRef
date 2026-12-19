@@ -16,6 +16,7 @@ import com.pockref.app.model.ColorSample
 import com.pockref.app.model.PracticeConfig
 import com.pockref.app.model.PracticePhase
 import com.pockref.app.model.SettingsTab
+import com.pockref.app.model.WatermarkMode
 
 sealed interface PockRefAction {
     data object ResetView : PockRefAction
@@ -104,6 +105,18 @@ sealed interface PockRefAction {
  */
  data object ToggleLockButtonVisibility : PockRefAction
  data object ToggleMarkupVisibility : PockRefAction
+    data object OpenWatermarkSheet : PockRefAction
+    data object CloseWatermarkSheet : PockRefAction
+    data class SelectWatermarkImage(val uri: Uri) : PockRefAction
+    data object ToggleWatermark : PockRefAction
+    data class SetWatermarkMode(val mode: WatermarkMode) : PockRefAction
+    data class SetWatermarkOpacity(val opacity: Float) : PockRefAction
+    data class SetWatermarkScale(val scale: Float) : PockRefAction
+    data class SetWatermarkRotation(val rotation: Float) : PockRefAction
+    data class SetWatermarkSpacing(val horizontal: Float, val vertical: Float) : PockRefAction
+    data object BeginWatermarkAdjustment : PockRefAction
+    data object EndWatermarkAdjustment : PockRefAction
+    data object ClearWatermark : PockRefAction
     data object BeginRenameScene : PockRefAction
     data class ConfirmRenameScene(val newName: String) : PockRefAction
     data object CancelRenameScene : PockRefAction
