@@ -1,9 +1,9 @@
 {
-  "versionCode": 67,
-  "versionName": "2.6.7",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/900700309",
-  "sha256": "162f32705eb62df6459f84d07daf6feb5b04e5bccdaba0e21695db4132819782",
-  "size": 3693774,
-  "notes": "# PockRef 2.6.7\n\n- 修复开启「单指移动画布」后双指拖动无法继续移动画布的问题。\n- 开启时支持单指拖动空白处和双指拖动移动画布，关闭时仍支持双指拖动。\n",
-  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.6.7"
+  "versionCode": 68,
+  "versionName": "2.7.0",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/904531595",
+  "sha256": "51f68905a5ddeef2e23d507135e47b797edc3326a1a7f1cb5bec00f7af0630a6",
+  "size": 3710158,
+  "notes": "# PockRef 2.7.0\n\n- 新增快速图片水印功能，支持 PNG、JPG 和 WebP 图片。\n- 支持平铺、居中和全屏水印模式，可调整透明度、大小、旋转角度和间距。\n- 新增常用旋转角度快捷按钮，支持 `-90°`、`-45°`、`-30°`、`-15°`、`0°`、`15°`、`30°`、`45°`、`90°` 和 `180°`。\n- 水印配置会随 `.pur` 场景保存，画布导出会包含当前显示的水印。\n- 优化大尺寸水印图片导入，增加尺寸和数据大小限制，降低内存压力。\n- 修复旧版 iOS 标记场景重开后水印丢失的问题。\n- 修复只有水印的空白画布无法导出的问题。\n- 优化水印参数调整的撤销记录，一次滑块拖动合并为一个撤销操作。\n",
+  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.7.0"
 }
