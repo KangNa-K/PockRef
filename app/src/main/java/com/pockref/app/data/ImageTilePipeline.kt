@@ -6,6 +6,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -18,6 +20,7 @@ internal data class DecodedImageTile<T : Any>(
 internal class ImageTilePipeline<T : Any>(
     private val decodeTile: suspend (SceneImage, ImageTileRequest) -> T?,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val discardTile: (T) -> Unit = {},
 ) {
     private val decodePermit = Semaphore(1)
 
@@ -28,14 +31,26 @@ internal class ImageTilePipeline<T : Any>(
     ): List<DecodedImageTile<T>> = coroutineScope {
         requests.map { request ->
             async {
-                val decoded = decodePermit.withPermit {
-                    withContext(ioDispatcher) {
-                        decodeTile(image, request)
+                var bitmap: T? = null
+                var published = false
+                try {
+                    decodePermit.withPermit {
+                        withContext(ioDispatcher) {
+                            // Keep ownership before returning across the dispatcher.
+                            // Prompt cancellation can discard withContext's result.
+                            bitmap = decodeTile(image, request)
+                        }
                     }
-                }?.let { bitmap ->
-                    DecodedImageTile(request, bitmap)
+                    currentCoroutineContext().ensureActive()
+                    bitmap?.let { decoded ->
+                        DecodedImageTile(request, decoded).also {
+                            onTileDecoded(it)
+                            published = true
+                        }
+                    }
+                } finally {
+                    if (!published) bitmap?.let(discardTile)
                 }
-                decoded?.also(onTileDecoded)
             }
         }.awaitAll().filterNotNull()
     }

@@ -20,6 +20,8 @@ class AutoSaveManager internal constructor(
     context: Context,
     private val codec: PurSceneCodec,
     private val sceneFileWriter: SceneFileWriter = SceneFileWriter(File(context.filesDir, "scene_writes")),
+    private val coreWriter: ((PockRefScene, File, String) -> Unit)? = null,
+    private val coreReader: ((File, PockRefScene) -> PockRefScene)? = null,
 ) {
 
     private val appContext = context.applicationContext
@@ -44,10 +46,7 @@ class AutoSaveManager internal constructor(
     suspend fun writeUpdateCheckpoint(scene: PockRefScene) = withContext(Dispatchers.IO) {
         val temp = File(appContext.filesDir, "update_checkpoint.tmp")
         try {
-            FileOutputStream(temp).use {
-                codec.write(scene, it)
-                it.fd.sync()
-            }
+            encodeScene(scene, temp, "custom")
             // Read back before committing; a failed checkpoint must block installation.
             val validator = PurSceneCodec().also { it.initCacheDir(appContext.cacheDir) }
             try {
@@ -69,7 +68,7 @@ class AutoSaveManager internal constructor(
     }
 
     suspend fun readUpdateCheckpoint(): PockRefScene? = withContext(Dispatchers.IO) {
-        if (hasUpdateRecovery()) codec.readFromFile(updateCheckpoint) else null
+        if (hasUpdateRecovery()) readScene(updateCheckpoint) else null
     }
 
     fun clearUpdateCheckpoint() {
@@ -198,7 +197,7 @@ class AutoSaveManager internal constructor(
             if (currentSceneUri != null) {
                 try {
                     sceneFileWriter.write(
-                        encode = { codec.writePureRefCompatible(scene, it, appContext.cacheDir) },
+                        encode = { writeCompatible(scene, it) },
                         openDestination = { contentResolver.openOutputStream(currentSceneUri, "wt") },
                     )
                     originalSaved = true
@@ -240,10 +239,7 @@ class AutoSaveManager internal constructor(
         val tempFile = File(autoSaveDir, "${backupFile.name}.tmp")
 
         try {
-            FileOutputStream(tempFile).use { output ->
-                codec.write(scene, output)
-                output.fd.sync()
-            }
+            encodeScene(scene, tempFile, "custom")
             Os.rename(tempFile.absolutePath, backupFile.absolutePath)
         } finally {
             tempFile.delete()
@@ -259,6 +255,39 @@ class AutoSaveManager internal constructor(
             if (file.delete()) {
             }
         }
+    }
+
+    private fun encodeScene(scene: PockRefScene, file: File, format: String) {
+        val writer = coreWriter
+        if (writer != null) {
+            writer(scene, file, format)
+            FileOutputStream(file, true).use { it.fd.sync() }
+        } else {
+            FileOutputStream(file).use { output ->
+                if (format == "pureRefV2") codec.writePureRefCompatible(scene, output, appContext.cacheDir)
+                else codec.write(scene, output)
+                output.fd.sync()
+            }
+        }
+    }
+
+    private fun writeCompatible(scene: PockRefScene, output: OutputStream) {
+        if (coreWriter == null) {
+            codec.writePureRefCompatible(scene, output, appContext.cacheDir)
+            return
+        }
+        val temporary = File.createTempFile("core-autosave-", ".pur", appContext.cacheDir)
+        try {
+            encodeScene(scene, temporary, "pureRefV2")
+            temporary.inputStream().use { it.copyTo(output) }
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private fun readScene(file: File): PockRefScene {
+        val scene = codec.readFromFile(file)
+        return coreReader?.invoke(file, scene) ?: scene
     }
 
     private fun computeSceneHash(scene: PockRefScene): String = AutoSaveHash.compute(codec, scene)
@@ -288,7 +317,7 @@ class AutoSaveManager internal constructor(
 
     internal fun loadLatestValidBackup(): RestoredBackup? = loadLatestValidBackup(
         candidates = listBackups(),
-        reader = codec::readFromFile,
+        reader = ::readScene,
     )
 
     fun clearRecoveryBackups() {

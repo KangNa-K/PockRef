@@ -50,3 +50,7 @@ hs_err_pid*
 __pycache__/
 *.pyc
 *.pyo
+
+# Rust compilation and generated Android bindings
+/native/target/
+/native/.tools/

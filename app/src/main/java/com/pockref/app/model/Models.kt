@@ -46,6 +46,11 @@ data class SceneImage(
     // Enables safe full-detail rendering through bounded visible-region tiles.
     // It never authorizes decoding the source image as one full Bitmap.
     val showsOriginalResolution: Boolean = false,
+    /** Encoded image range, independent of the currently open scene/parser. */
+    val sourcePath: String? = null,
+    val sourceOffset: Long = 0,
+    val sourceLength: Long = 0,
+    val sourceHash: String? = null,
 )
 
 /** Transient original-pixel sample; deliberately excluded from scene data. */

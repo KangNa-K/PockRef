@@ -203,7 +203,20 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
     // Capture the scene and its destination in the same order that saves reach disk.
     internal val sceneSaveMutex = Mutex()
     internal val sceneFileWriter = SceneFileWriter(File(application.filesDir, "scene_writes"))
-    internal val autoSaveManager = AutoSaveManager(application, codec, sceneFileWriter)
+    internal val autoSaveManager = AutoSaveManager(
+        application, codec, sceneFileWriter,
+        coreWriter = { scene, file, format ->
+            coreCoordinator.runtime.writeScene(scene, file, format) { staged ->
+                staged.outputStream().use { output ->
+                    if (format == "pureRefV2") codec.writePureRefCompatible(scene, output, application.cacheDir)
+                    else codec.write(scene, output)
+                }
+            }
+        },
+        coreReader = { file, scene ->
+            coreCoordinator.runtime.compactSources(coreCoordinator.runtime.readScene(file.absolutePath, scene))
+        },
+    )
     internal val recoverySessionManager = RecoverySessionManager(application)
     internal val imageOptimizer = ImageOptimizer(application)
     val appUpdateController = com.pockref.app.update.AppUpdateController(
@@ -530,6 +543,7 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
     // four controllers (passes `this`, reads
     // [uiState.value], writes via [_uiState.update]).
     internal val practiceController: PockRefViewModelPractice
+    internal val coreCoordinator by lazy { PockRefCoreCoordinator(this) }
 
     init {
         transformController = PockRefViewModelTransform(this)
@@ -538,7 +552,22 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
         sceneController = PockRefViewModelScene(this)
         groupController = PureRefViewModelGroups(this)
         practiceController = PockRefViewModelPractice(this)
+        imageDecoder.coreDecodeLevelPlanner = coreCoordinator.runtime::decodeLevel
+        coreCoordinator.start()
         startAutoSaveLoop()
+    }
+
+    internal fun recordCoreDiagnostic(message: String, throwable: Throwable?) {
+        synchronized(recentErrorsLock) {
+            recentErrors.addLast(UiError(message, throwable))
+            while (recentErrors.size > MAX_RECENT_ERRORS) recentErrors.removeFirst()
+        }
+    }
+
+    override fun onCleared() {
+        transformController.close()
+        coreCoordinator.close()
+        super.onCleared()
     }
 
     private fun startAutoSaveLoop() {
@@ -665,6 +694,9 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
             sb.append(img.id)
             sb.append(img.mimeType)
             sb.append(img.imageBytes.size)
+            sb.append(img.sourceHash ?: img.sourcePath.orEmpty())
+            sb.append(img.sourceOffset)
+            sb.append(img.sourceLength)
             sb.append(img.intrinsicWidth)
             sb.append(img.intrinsicHeight)
             sb.append(img.center.x.toInt())
@@ -905,6 +937,7 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
                 isBusy = false,
             )
         }
+        coreCoordinator.reset()
         syncDirectSaveState()
     }
 
@@ -937,6 +970,7 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
                 isBusy = false,
             )
         }
+        coreCoordinator.reset()
         syncDirectSaveState()
     }
 
@@ -1356,7 +1390,12 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
  transformController.setCanvasZoom(action.scale)
  }
  }
-            is PockRefAction.TransformSelectedImage -> transformController.transformSelectedImage(action.scaleChange, action.rotationChange, action.pan)
+            is PockRefAction.TransformSelectedImage -> transformController.transformSelectedImage(
+                action.scaleChange,
+                action.rotationChange,
+                action.pan,
+                action.worldPivot,
+            )
             is PockRefAction.SetSelectedImagesScale -> batchController.setSelectedImagesScale(
                 action.factor,
                 action.initialImageAabbs,
@@ -2489,6 +2528,7 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
 
     internal fun beginSceneGesture() {
         if (sceneGestureActive) return
+        coreCoordinator.beginGesture()
         sceneGestureActive = true
         gestureUndoRecorded = false
         gestureUndoBefore = null
@@ -2506,6 +2546,7 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
 
     internal fun endSceneGesture() {
         if (!sceneGestureActive) return
+        coreCoordinator.endGesture()
         sceneGestureActive = false
         val wasRecorded = gestureUndoRecorded
         val before = gestureUndoBefore
@@ -2536,10 +2577,15 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
         }
     }
 
-    internal fun mutateScene(transform: PockRefUiState.() -> PockRefUiState) {
+    internal fun mutateScene(
+        nativeCommand: org.json.JSONObject? = null,
+        transform: PockRefUiState.() -> PockRefUiState,
+    ) {
         val before = _uiState.value
         if (before.requiresGroupFlattening) return
-        val after = before.transform().normalizeSelection()
+        val native = nativeCommand?.let { coreCoordinator.execute(before, it) }
+        val calculated = native ?: before.transform().normalizeSelection()
+        val after = if (native != null) native else coreCoordinator.apply(before, calculated, nativeCommand)
         if (before.sceneName != after.sceneName ||
             before.backgroundColor != after.backgroundColor ||
             before.images != after.images ||
@@ -2553,10 +2599,13 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
         notifyContentChanged()
     }
 
-    internal fun updateSceneForGesture(transform: PockRefUiState.() -> PockRefUiState) {
+    internal fun updateSceneForGesture(
+        nativeCommand: org.json.JSONObject? = null,
+        transform: PockRefUiState.() -> PockRefUiState,
+    ) {
         if (_uiState.value.requiresGroupFlattening) return
         if (!sceneGestureActive) {
-            mutateScene(transform)
+            mutateScene(nativeCommand = nativeCommand, transform = transform)
             return
         }
         if (!gestureUndoRecorded) {
@@ -2566,7 +2615,15 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
             gestureUndoBefore = _uiState.value
             gestureUndoRecorded = true
         }
-        _uiState.update { state -> transform(state).normalizeSelection().syncHistoryFlags(undoStackSize, redoStackSize) }
+        var acceptedBefore = _uiState.value
+        var acceptedAfter = acceptedBefore
+        _uiState.update { state ->
+            transform(state).normalizeSelection().syncHistoryFlags(undoStackSize, redoStackSize).also {
+                acceptedBefore = state
+                acceptedAfter = it
+            }
+        }
+        coreCoordinator.queueGesture(acceptedBefore, acceptedAfter, nativeCommand)
     }
 
     /**
@@ -3657,6 +3714,10 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
     // ---------------------------------------------------------------------
 
     internal fun resolveImageBytes(image: SceneImage): ByteArray {
+        if (image.sourcePath != null) {
+            return com.pockref.app.data.ImageSourceReader.read(image)
+                ?: error("Unable to read image data for ${image.name}")
+        }
         if (image.imageBytes.isNotEmpty()) return image.imageBytes
         if (image.imageByteOffset >= 0 && image.imageByteLength > 0) {
             // Prefer SceneImageDecoder's RAF (same handle used for canvas decode)
@@ -3668,6 +3729,7 @@ is PockRefAction.SetCanvasOffsetFromMinimap -> {
     }
 
     internal fun resolveRawImageBytes(image: SceneImage): ByteArray {
+        if (image.sourcePath != null) return com.pockref.app.data.ImageSourceReader.read(image) ?: ByteArray(0)
         if (image.imageBytes.isNotEmpty()) return image.imageBytes
         if (image.imageByteOffset >= 0 && image.imageByteLength > 0) {
             imageDecoder.readImageBytes(image.imageByteOffset, image.imageByteLength)?.let { return it }

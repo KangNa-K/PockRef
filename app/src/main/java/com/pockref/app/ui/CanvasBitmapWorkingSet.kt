@@ -1,5 +1,9 @@
 package com.pockref.app.ui
 
+import com.pockref.app.core.CoreMode
+import com.pockref.core.NativeBitmapCost
+import com.pockref.core.NativeBitmapWorkingSet
+
 /**
  * Android equivalent of iOS VisibleImageLODWorkingSet.
  *
@@ -9,7 +13,9 @@ package com.pockref.app.ui
 internal class CanvasBitmapWorkingSet(
     private val maximumEntryCount: Int = DEFAULT_MAXIMUM_ENTRY_COUNT,
     private val maximumCostBytes: Long = defaultMaximumCostBytes(),
-) {
+    private val mode: CoreMode = CoreMode.KOTLIN,
+    private val report: (String, Throwable?) -> Unit = { _, _ -> },
+) : AutoCloseable {
     internal data class BitmapInfo(
         val level: Int,
         val width: Int,
@@ -24,12 +30,37 @@ internal class CanvasBitmapWorkingSet(
 
     private val entries = mutableMapOf<String, Entry>()
     private var accessCounter = 0L
+    private var native: NativeBitmapWorkingSet? = null
+    private var nativeUnavailable = false
 
     @Synchronized
     fun update(
         cached: Map<String, BitmapInfo>,
         protectedIds: Set<String>,
     ): Set<String> {
+        if (mode == CoreMode.KOTLIN || nativeUnavailable) return updateKotlin(cached, protectedIds)
+        val expected = if (mode == CoreMode.SHADOW) updateKotlin(cached, protectedIds) else null
+        val actual = try {
+            val cache = native ?: NativeBitmapWorkingSet(
+                maximumEntryCount.coerceAtLeast(0).toUInt(), maximumCostBytes.coerceAtLeast(0).toULong(),
+            ).also { native = it }
+            cache.update(cached.map { (id, info) -> NativeBitmapCost(id, info.costBytes.toULong()) },
+                protectedIds.toList()).toSet()
+        } catch (error: Exception) {
+            disableNative(error)
+            null
+        } catch (error: LinkageError) {
+            disableNative(error)
+            null
+        }
+        if (expected != null) {
+            if (actual != null && expected != actual) report("SHADOW bitmap working set discrepancy", null)
+            return expected
+        }
+        return actual ?: updateKotlin(cached, protectedIds)
+    }
+
+    private fun updateKotlin(cached: Map<String, BitmapInfo>, protectedIds: Set<String>): Set<String> {
         entries.keys.retainAll(cached.keys)
         cached.forEach { (id, info) ->
             entries[id] = Entry(info, entries[id]?.access ?: nextAccess())
@@ -49,6 +80,26 @@ internal class CanvasBitmapWorkingSet(
             evicted += victim
         }
         return evicted
+    }
+
+    @Synchronized
+    override fun close() {
+        val cache = native
+        native = null
+        try { cache?.closeCache() }
+        catch (error: Exception) { report("Native bitmap working set close failed", error) }
+        catch (error: LinkageError) { report("Native bitmap working set close failed", error) }
+        finally {
+            try { cache?.close() }
+            catch (error: Exception) { report("Native bitmap handle close failed", error) }
+            catch (error: LinkageError) { report("Native bitmap handle close failed", error) }
+        }
+    }
+
+    private fun disableNative(error: Throwable) {
+        nativeUnavailable = true
+        report("Native bitmap working set failed, using Kotlin policy", error)
+        close()
     }
 
     private fun totalCost(): Long = entries.values.sumOf { it.info.costBytes }

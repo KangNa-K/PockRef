@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "name": "Fixed 200 file-backed images",
+  "sharedAssetRoot": "app/src/androidTest/assets",
+  "asset": "pur-compat/image-1.png",
+  "imageCount": 200,
+  "columns": 20,
+  "intrinsicWidth": 240,
+  "intrinsicHeight": 160,
+  "warmups": 8,
+  "samples": 36,
+  "gestureSamples": 8,
+  "gestureImageStride": 5,
+  "gestureDx": 0.25,
+  "gestureDy": -0.125,
+  "tileGeometry": {
+    "intrinsicWidth": 8193,
+    "intrinsicHeight": 6145,
+    "displayWidth": 2048,
+    "displayHeight": 1536,
+    "description": "Geometry-only large-source tile requests. Encoded benchmark and codec images retain their actual 240x160 dimensions."
+  },
+  "scope": "Core edits, bounded eight-increment gesture batches with single-entry undo/redo, tile planning, rotated bounds, and real file codec I/O. First-visible and full-render frame timings require separate UI instrumentation."
+}

@@ -872,6 +872,7 @@ private fun FloatingWindowFrame(
                 onAction = viewModel::onAction,
                 imageLazyLoader = viewModel.imageLazyLoader,
                 imageDecoder = viewModel.imageDecoder,
+                coreRuntime = viewModel.coreCoordinator.runtime,
                 errorsFlow = viewModel.errors,
                 onStartLogExport = viewModel::startLogExport,
                 exportInProgressFlow = viewModel.logExportInProgress,

@@ -239,6 +239,7 @@ class MainActivity : ComponentActivity() {
                     onAction = viewModel::onAction,
                     imageLazyLoader = viewModel.imageLazyLoader,
                     imageDecoder = viewModel.imageDecoder,
+                    coreRuntime = viewModel.coreCoordinator.runtime,
                     errorsFlow = viewModel.errors,
                     onEnterFloatingWindow = ::enterFloatingWindow,
                     // V_NOW (2026-06-16): bridge the

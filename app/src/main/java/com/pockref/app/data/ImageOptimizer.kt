@@ -9,6 +9,7 @@ import android.os.Build
 import android.util.Log
 import androidx.core.graphics.get
 import androidx.core.graphics.scale
+import com.pockref.app.model.SceneImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +64,23 @@ class ImageOptimizer(private val context: Context) {
         val estimatedSize: Int,
         val mimeType: String,
         val bytesLoader: () -> ByteArray,
-    )
+    ) {
+        companion object {
+            /** Bind legacy ranges now, before the task waits for a worker permit. */
+            fun fromImage(image: SceneImage, legacySourceFile: File? = null): LazyBatchTask {
+                val source = ImageSourceReader.bind(image, legacySourceFile)
+                return LazyBatchTask(
+                    imageId = image.id,
+                    imageName = image.name,
+                    estimatedSize = ImageSourceReader.length(source).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                    mimeType = image.mimeType,
+                    bytesLoader = {
+                        ImageSourceReader.read(source) ?: error("No image source for ${image.name}")
+                    },
+                )
+            }
+        }
+    }
 
     data class BatchProgress(
         val total: Int = 0,
@@ -528,6 +545,13 @@ class ImageOptimizer(private val context: Context) {
         }
     }
 
+    fun optimize(image: SceneImage, config: OptimizeConfig = OptimizeConfig()): OptimizeResult =
+        optimize(
+            ImageSourceReader.read(image) ?: error("No image source for ${image.name}"),
+            image.mimeType,
+            config,
+        )
+
     fun optimize(imageBytes: ByteArray, mimeType: String, config: OptimizeConfig = OptimizeConfig()): OptimizeResult {
         val originalSize = imageBytes.size
 
@@ -623,6 +647,13 @@ class ImageOptimizer(private val context: Context) {
 
         return result
     }
+
+    fun optimizeForSave(image: SceneImage, config: OptimizeConfig = saveOptimizeConfig()): OptimizeResult =
+        optimizeForSave(
+            ImageSourceReader.read(image) ?: error("No image source for ${image.name}"),
+            image.mimeType,
+            config,
+        )
 
     fun optimizeForSave(
         imageBytes: ByteArray,

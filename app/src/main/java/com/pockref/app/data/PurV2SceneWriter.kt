@@ -18,6 +18,7 @@ import com.pockref.app.model.SceneImage
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.io.File
 import java.io.OutputStream
 import java.io.RandomAccessFile
@@ -43,10 +44,13 @@ internal class PurV2SceneWriter(
         val memberships = scene.groups.flatMap { group -> group.imageIds.map { it to group.id } }
         require(memberships.map { it.first }.distinct().size == memberships.size) { "图片不能同时属于多个组" }
         images.forEach { image ->
-            // Fail before creating/truncating a destination when an in-memory source is malformed.
-            if (image.imageBytes.isNotEmpty()) {
-                require(isRecognizedImage(image.imageBytes)) { "无法保存无法识别的图片: ${image.name}" }
-            }
+            // Validate the authoritative source before building the output container.
+            val signature = ImageSourceReader.open(image)?.use { input ->
+                val prefix = ByteArray(minOf(ImageSourceReader.length(image), 12L).toInt())
+                DataInputStream(input).readFully(prefix)
+                prefix
+            } ?: resolveImageBytes(image)
+            require(isRecognizedImage(signature)) { "无法保存无法识别的图片: ${image.name}" }
         }
         val dbFile = File.createTempFile("pockref-v2-db-", ".sqlite", workDir)
         var wrappedFile: File? = null
@@ -456,7 +460,7 @@ internal class PurV2SceneWriter(
     }
 
     /** PureRef stores a small opaque JPEG thumbnail between its header and SQLite payload. */
-    private fun thumbnailData(images: List<SceneImage>): ByteArray {
+    internal fun thumbnailData(images: List<SceneImage>): ByteArray {
         // PockRefScene does not carry the recent-file cover selection; use
         // the first persisted image, matching the deterministic V2 fallback.
         val source = images.firstOrNull()

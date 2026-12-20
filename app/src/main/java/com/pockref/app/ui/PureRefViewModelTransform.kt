@@ -4,6 +4,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.viewModelScope
+import com.pockref.app.core.CoreFrameQueryBudget
+import com.pockref.app.core.CoreSnap
+import com.pockref.app.data.ImageSourceReader
 import com.pockref.app.model.AngleSnapGuide
 import com.pockref.app.model.CanvasMarkupStroke
 import com.pockref.app.model.CanvasMarkupText
@@ -495,7 +498,7 @@ internal fun computeSceneDiff(oldState: PockRefUiState, newState: PockRefUiState
  */
 private fun buildImageUpdate(oldImg: SceneImage, newImg: SceneImage): SceneDiff.UpdateImage? {
     // V_NOW: pixel-level fields (imageBytes, intrinsicWidth/Height,
-    // imageByteOffset/Length, mimeType, name, locked, zIndex) AND the
+    // source identity, imageByteOffset/Length, mimeType, name, locked, zIndex) AND the
     // non-destructive cropRect and posterizeLevels are NOT tracked by UpdateImage. If any
     // of them changed (e.g. after a crop operation), the field-level
     // diff would lose those changes on undo — the user would see a
@@ -508,6 +511,7 @@ private fun buildImageUpdate(oldImg: SceneImage, newImg: SceneImage): SceneDiff.
         oldImg.intrinsicHeight != newImg.intrinsicHeight ||
         oldImg.imageByteOffset != newImg.imageByteOffset ||
         oldImg.imageByteLength != newImg.imageByteLength ||
+        ImageSourceReader.identity(oldImg) != ImageSourceReader.identity(newImg) ||
         oldImg.mimeType != newImg.mimeType ||
         oldImg.locked != newImg.locked ||
         oldImg.zIndex != newImg.zIndex ||
@@ -516,16 +520,6 @@ private fun buildImageUpdate(oldImg: SceneImage, newImg: SceneImage): SceneDiff.
     ) {
         return null
     }
-    // imageBytes is a ByteArray — compare by content to avoid O(n²)
-    // structural equality on every diff, but only when the sizes differ
-    // (same size + same intrinsic dims → bytes are almost certainly the
-    // same; different size → definitely changed).
-    if (oldImg.imageBytes.size != newImg.imageBytes.size &&
-        oldImg.imageBytes.isNotEmpty() && newImg.imageBytes.isNotEmpty()
-    ) {
-        return null
-    }
-
     val oldCenter = if (oldImg.center != newImg.center) oldImg.center else null
     val oldSize = if (oldImg.displaySize != newImg.displaySize) oldImg.displaySize else null
     val oldRot = if (oldImg.rotationDegrees != newImg.rotationDegrees) oldImg.rotationDegrees else null
@@ -668,7 +662,20 @@ internal fun canvasPointToWorld(
     canvasScale: Float,
 ): Offset = (point - Offset(viewportSize.width / 2f, viewportSize.height / 2f) - canvasOffset) / canvasScale
 
-class PockRefViewModelTransform(private val mainVm: PockRefViewModel) {
+class PockRefViewModelTransform(private val mainVm: PockRefViewModel) : AutoCloseable {
+    private val snapQueryBudget = CoreFrameQueryBudget()
+    private val coreSnap by lazy(LazyThreadSafetyMode.NONE) {
+        CoreSnap(
+            mode = mainVm.coreCoordinator.runtime.mode,
+            frameQueryBudget = snapQueryBudget,
+            report = mainVm.coreCoordinator.runtime::recordDiagnostic,
+        )
+    }
+
+    override fun close() {
+        snapQueryBudget.close()
+    }
+
     /**
      * Pending 200ms debounce coroutine for rotation-snap engagement.
      * Non-null means a coroutine is armed and waiting to fire the
@@ -1097,11 +1104,13 @@ class PockRefViewModelTransform(private val mainVm: PockRefViewModel) {
             val cancelWorld = SNAP_CANCEL_DISTANCE_PX / scale
 
             // ---- 1. Probe proximity to the nearest target (world units) ----
-            val proximity = SnapEngine.measureClosestTargetDistance(
+            val snapEvaluation = coreSnap.evaluate(
                 deltaWorld = SnapEngine.SnapDelta(candidate.x, candidate.y),
                 dragIds = state.transientDragImageIds,
                 allImages = state.images,
+                thresholdWorld = triggerWorld,
             )
+            val proximity = snapEvaluation.proximity
 
             // ---- 2. Update sliding-window speed samples (screen px/s) ----
             val prevSampleMs = state.snapLastSampleTimeMs
@@ -1146,14 +1155,9 @@ class PockRefViewModelTransform(private val mainVm: PockRefViewModel) {
                     .coerceIn(0f, 1f)
             }
 
-            // ---- 4. Run the engine only when ENGAGED ----
+            // ---- 4. Apply snap only when ENGAGED ----
             if (isEngaged) {
-                val snapResult = SnapEngine.compute(
-                    deltaWorld = SnapEngine.SnapDelta(candidate.x, candidate.y),
-                    dragIds = state.transientDragImageIds,
-                    allImages = state.images,
-                    thresholdWorld = triggerWorld,
-                )
+                val snapResult = snapEvaluation.snapResult
                 state.copy(
                     transientDragDelta = Offset(
                         snapResult.adjustedDeltaWorld.dx,
@@ -1228,8 +1232,15 @@ class PockRefViewModelTransform(private val mainVm: PockRefViewModel) {
         // dragDelta 是世界单位累加，直接加到 image.center。
         // 同步清零 transient 状态：否则下一帧 drawSceneImage 会把 dragDelta 叠加到
         // 已含 dragDelta 的 image.center 上（image.center + dragOffset），导致 2x 跳位。
-        mainVm.updateSceneForGesture {
-            val markupIds = transientDragMarkupIds.intersect(markupIdsForGroupMove(movableIds.toSet()))
+        val markupIds = stateNow.transientDragMarkupIds.intersect(stateNow.markupIdsForGroupMove(movableIds.toSet()))
+        val nativeCommand = org.json.JSONObject()
+            .put("type", "transformSelection").put("interactive", true)
+            .put("ids", org.json.JSONArray(movableIds))
+            .put("markupIds", org.json.JSONArray(markupIds.toList()))
+            .put("pivot", org.json.JSONObject().put("x", 0f).put("y", 0f))
+            .put("dx", dragDelta.x).put("dy", dragDelta.y)
+            .put("policy", stateNow.coreEditPolicy())
+        mainVm.updateSceneForGesture(nativeCommand) {
             moveGroupMarkup(markupIds, dragDelta).copy(
                 images = images.map { image ->
                     if (image.id in movableIds) image.copy(center = image.center + dragDelta) else image
@@ -1435,114 +1446,127 @@ class PockRefViewModelTransform(private val mainVm: PockRefViewModel) {
         // and rubber-banding back).
         val effectiveDelta = decision.effectiveDelta
         val newGuide = decision.newGuide
-        mainVm.updateSceneForGesture {
-            val selected = images.filter { it.id in selectedIds }
-            if (selected.isEmpty()) return@updateSceneForGesture this
+        val selected = stateBefore.images.filter { it.id in selectedIds }
+        if (selected.isEmpty()) return
 
-            // V_NOW (user spec "双指缩放选中图片"): the
-            // scale pivot. When [worldPivot] is provided
-            // (the two-finger pinch path passes the centroid
-            // in world coordinates), we use it as the
-            // scale anchor instead of the AABB-centre
-            // default. Multi-select still pivots the
-            // whole group at its AABB centre and then
-            // adds a scene-space pan offset to translate
-            // the post-scale AABB centre onto
-            // [worldPivot] — that way all members of the
-            // group scale around the same world point.
-            //
-            // AABB FALLBACK: if the centroid is wildly
-            // outside the AABB (e.g. the user pinched
-            // far from the selection in canvas
-            // background), we treat it as "anchored at
-            // the centroid" but quietly use the AABB
-            // centre instead — otherwise the pan
-            // correction would translate the group by
-            // a huge amount and visibly "snap" the
-            // selection to the finger location. The
-            // threshold is 1.5× the AABB half-diagonal,
-            // which gives the user some slack (pinch
-            // just outside the AABB still works) but
-            // caps the worst-case drift.
-            val aabb = if (selected.size == 1) {
-                val s = selected.first()
-                val hW = s.displaySize.width * s.scale / 2f
-                val hH = s.displaySize.height * s.scale / 2f
-                AabbBox(s.center, hW, hH)
-            } else {
-                var left = Float.POSITIVE_INFINITY
-                var right = Float.NEGATIVE_INFINITY
-                var top = Float.POSITIVE_INFINITY
-                var bottom = Float.NEGATIVE_INFINITY
-                for (img in selected) {
-                    val hW = img.displaySize.width * img.scale / 2f
-                    val hH = img.displaySize.height * img.scale / 2f
-                    val l = img.center.x - hW; val r = img.center.x + hW
-                    val t = img.center.y - hH; val b = img.center.y + hH
-                    if (l < left) left = l
-                    if (r > right) right = r
-                    if (t < top) top = t
-                    if (b > bottom) bottom = b
-                }
-                AabbBox(
-                    center = Offset((left + right) / 2f, (top + bottom) / 2f),
-                    halfW = (right - left) / 2f,
-                    halfH = (bottom - top) / 2f,
-                )
+        // V_NOW (user spec "双指缩放选中图片"): the
+        // scale pivot. When [worldPivot] is provided
+        // (the two-finger pinch path passes the centroid
+        // in world coordinates), we use it as the
+        // scale anchor instead of the AABB-centre
+        // default. Multi-select still pivots the
+        // whole group at its AABB centre and then
+        // adds a scene-space pan offset to translate
+        // the post-scale AABB centre onto
+        // [worldPivot] — that way all members of the
+        // group scale around the same world point.
+        //
+        // AABB FALLBACK: if the centroid is wildly
+        // outside the AABB (e.g. the user pinched
+        // far from the selection in canvas
+        // background), we treat it as "anchored at
+        // the centroid" but quietly use the AABB
+        // centre instead — otherwise the pan
+        // correction would translate the group by
+        // a huge amount and visibly "snap" the
+        // selection to the finger location. The
+        // threshold is 1.5× the AABB half-diagonal,
+        // which gives the user some slack (pinch
+        // just outside the AABB still works) but
+        // caps the worst-case drift.
+        val aabb = if (selected.size == 1) {
+            val s = selected.first()
+            val hW = s.displaySize.width * s.scale / 2f
+            val hH = s.displaySize.height * s.scale / 2f
+            AabbBox(s.center, hW, hH)
+        } else {
+            var left = Float.POSITIVE_INFINITY
+            var right = Float.NEGATIVE_INFINITY
+            var top = Float.POSITIVE_INFINITY
+            var bottom = Float.NEGATIVE_INFINITY
+            for (img in selected) {
+                val hW = img.displaySize.width * img.scale / 2f
+                val hH = img.displaySize.height * img.scale / 2f
+                val l = img.center.x - hW; val r = img.center.x + hW
+                val t = img.center.y - hH; val b = img.center.y + hH
+                if (l < left) left = l
+                if (r > right) right = r
+                if (t < top) top = t
+                if (b > bottom) bottom = b
             }
-            val effectiveScale = computeGroupScaleFactor(selected, scaleChange)
-            val (scalePivot, extraPanInScene) = if (worldPivot == null) {
-                // Legacy path — toolbar [ScaleUp] /
-                // [ScaleDown] buttons don't pass a
-                // focal point, so the AABB centre is
-                // the only sensible anchor.
+            AabbBox(
+                center = Offset((left + right) / 2f, (top + bottom) / 2f),
+                halfW = (right - left) / 2f,
+                halfH = (bottom - top) / 2f,
+            )
+        }
+        val effectiveScale = computeGroupScaleFactor(selected, scaleChange)
+        val (scalePivot, extraPanInScene) = if (worldPivot == null) {
+            // Legacy path — toolbar [ScaleUp] /
+            // [ScaleDown] buttons don't pass a
+            // focal point, so the AABB centre is
+            // the only sensible anchor.
+            Pair(aabb.center, Offset.Zero)
+        } else {
+            val pivotDelta = worldPivot - aabb.center
+            val aabbDiag = kotlin.math.hypot(aabb.halfW, aabb.halfH)
+            val worldTooFar = pivotDelta.getDistance() > aabbDiag * 1.5f
+            if (worldTooFar) {
+                // Centroid is far outside the AABB
+                // — fall back to AABB centre to
+                // avoid a huge "snap-to-finger"
+                // translation when the user
+                // releases. The user's pinch was
+                // still honored at the rate of
+                // [scaleChange] around the AABB
+                // centre.
                 Pair(aabb.center, Offset.Zero)
             } else {
-                val pivotDelta = worldPivot - aabb.center
-                val aabbDiag = kotlin.math.hypot(aabb.halfW, aabb.halfH)
-                val worldTooFar = pivotDelta.getDistance() > aabbDiag * 1.5f
-                if (worldTooFar) {
-                    // Centroid is far outside the AABB
-                    // — fall back to AABB centre to
-                    // avoid a huge "snap-to-finger"
-                    // translation when the user
-                    // releases. The user's pinch was
-                    // still honored at the rate of
-                    // [scaleChange] around the AABB
-                    // centre.
-                    Pair(aabb.center, Offset.Zero)
+                // Pivot at worldPivot. For
+                // multi-select, scale around the
+                // AABB centre then pan so the
+                // post-scale AABB centre lands on
+                // [worldPivot] (the centroid the
+                // user's fingers were on).
+                //
+                // The pivot "moves" from aabb.center
+                // to worldPivot under scale [s];
+                // the displacement is
+                // (worldPivot - aabb.center) in
+                // world units. The compensation
+                // that keeps [worldPivot] visually
+                // fixed is:
+                //   pan = (aabb.center - worldPivot) * (1 - 1/s)
+                //       = (aabb.center - worldPivot) * (s-1) / s
+                // For single-image we just use
+                // [worldPivot] as the pivot
+                // directly (no pan correction
+                // needed — [transformImageAroundPivot]
+                // already keeps the pivot fixed).
+                if (selected.size == 1) {
+                    Pair(worldPivot, Offset.Zero)
                 } else {
-                    // Pivot at worldPivot. For
-                    // multi-select, scale around the
-                    // AABB centre then pan so the
-                    // post-scale AABB centre lands on
-                    // [worldPivot] (the centroid the
-                    // user's fingers were on).
-                    //
-                    // The pivot "moves" from aabb.center
-                    // to worldPivot under scale [s];
-                    // the displacement is
-                    // (worldPivot - aabb.center) in
-                    // world units. The compensation
-                    // that keeps [worldPivot] visually
-                    // fixed is:
-                    //   pan = (aabb.center - worldPivot) * (1 - 1/s)
-                    //       = (aabb.center - worldPivot) * (s-1) / s
-                    // For single-image we just use
-                    // [worldPivot] as the pivot
-                    // directly (no pan correction
-                    // needed — [transformImageAroundPivot]
-                    // already keeps the pivot fixed).
-                    if (selected.size == 1) {
-                        Pair(worldPivot, Offset.Zero)
-                    } else {
-                        val centerPan = (aabb.center - worldPivot) * ((effectiveScale - 1f) / effectiveScale)
-                        Pair(aabb.center, centerPan)
-                    }
+                    val centerPan = (aabb.center - worldPivot) * ((effectiveScale - 1f) / effectiveScale)
+                    Pair(aabb.center, centerPan)
                 }
             }
-            val panInScene = pan / canvasScale + extraPanInScene
+        }
+        val panInScene = pan / stateBefore.canvasScale + extraPanInScene
 
+        val nativeCommand = org.json.JSONObject()
+            .put("type", "transformSelection")
+            .put("interactive", true)
+            .put("ids", org.json.JSONArray(selectedIds))
+            .put("rotationDegrees", effectiveDelta)
+            .put("gestureInput", org.json.JSONObject()
+                .put("scaleChange", scaleChange)
+                .put("canvasScale", stateBefore.canvasScale)
+                .put("screenPan", org.json.JSONObject().put("x", pan.x).put("y", pan.y))
+                .put("worldPivot", worldPivot?.let {
+                    org.json.JSONObject().put("x", it.x).put("y", it.y)
+                } ?: org.json.JSONObject.NULL))
+            .put("policy", stateBefore.coreEditPolicy())
+        mainVm.updateSceneForGesture(nativeCommand) {
             copy(
                 images = images.map { image ->
                     if (image.id !in selectedIds) image
@@ -1562,6 +1586,10 @@ class PockRefViewModelTransform(private val mainVm: PockRefViewModel) {
      * to be used as a pivot, or far enough that we
      * should silently fall back to the AABB centre.
      */
+    private fun PockRefUiState.coreEditPolicy(): org.json.JSONObject = org.json.JSONObject()
+        .put("globalImageLock", globalImageLock)
+        .put("requiresGroupFlattening", requiresGroupFlattening)
+
     private data class AabbBox(
         val center: Offset,
         val halfW: Float,
@@ -1625,13 +1653,19 @@ class PockRefViewModelTransform(private val mainVm: PockRefViewModel) {
         val stateBefore = mainVm._uiState.value
         val selectedIds = currentSelectedIds().filterTo(mutableSetOf()) { id -> !stateBefore.isImageLocked(id) }
         if (selectedIds.isEmpty()) return
-        mainVm.mutateScene {
-            val selected = images.filter { it.id in selectedIds }
-            if (selected.isEmpty()) return@mutateScene this
-
-            val pivot = calculateTransformPivot(selected)
-            val effectiveFactor = computeGroupScaleFactor(selected, factor)
-
+        val selected = stateBefore.images.filter { it.id in selectedIds }
+        if (selected.isEmpty()) return
+        val pivot = calculateTransformPivot(selected)
+        val effectiveFactor = computeGroupScaleFactor(selected, factor)
+        mainVm.mutateScene(
+            nativeCommand = org.json.JSONObject().put("type", "transformSelection")
+                .put("ids", org.json.JSONArray(selectedIds)).put("scale", effectiveFactor)
+                .put("pivot", org.json.JSONObject().put("x", pivot.x).put("y", pivot.y))
+                .put("policy", org.json.JSONObject()
+                    .put("globalImageLock", stateBefore.globalImageLock)
+                    .put("requiresGroupFlattening", stateBefore.requiresGroupFlattening)
+                    .put("editingGroupId", stateBefore.editingGroupId ?: org.json.JSONObject.NULL)),
+        ) {
             copy(images = images.map { image ->
                 if (image.id !in selectedIds) image
                 else scaleImageAroundPivot(image, pivot, effectiveFactor)
@@ -1653,23 +1687,22 @@ class PockRefViewModelTransform(private val mainVm: PockRefViewModel) {
         }
         if (selectedIds.isEmpty()) return
         val rotationSnapActive = stateBefore.rotationSnapEnabled
-        mainVm.mutateScene {
-            val selected = images.filter { it.id in selectedIds }
-            if (selected.isEmpty()) return@mutateScene this
-
-            val pivot = calculateTransformPivot(selected)
-
-            // Discrete rotate (-90° / +90° buttons) — snap the FINAL
-            // angle to the nearest cardinal. For exactly-90° deltas this
-            // is a no-op (the result is already on a snap), but the
-            // check is cheap and keeps behavior consistent with the
-            // continuous-rotation path. e.g. a discrete "rotate 87°"
-            // would land on 90° if within threshold.
-            val firstRotation = selected.first().rotationDegrees
-            val candidate = firstRotation + delta
-            val snapped = if (rotationSnapActive) detectAngleSnap(candidate) else null
-            val effectiveDelta = if (snapped != null) snapped - firstRotation else delta
-
+        val selected = stateBefore.images.filter { it.id in selectedIds }
+        if (selected.isEmpty()) return
+        val pivot = calculateTransformPivot(selected)
+        val firstRotation = selected.first().rotationDegrees
+        val candidate = firstRotation + delta
+        val snapped = if (rotationSnapActive) detectAngleSnap(candidate) else null
+        val effectiveDelta = if (snapped != null) snapped - firstRotation else delta
+        mainVm.mutateScene(
+            nativeCommand = org.json.JSONObject().put("type", "transformSelection")
+                .put("ids", org.json.JSONArray(selectedIds)).put("rotationDegrees", effectiveDelta)
+                .put("pivot", org.json.JSONObject().put("x", pivot.x).put("y", pivot.y))
+                .put("policy", org.json.JSONObject()
+                    .put("globalImageLock", stateBefore.globalImageLock)
+                    .put("requiresGroupFlattening", stateBefore.requiresGroupFlattening)
+                    .put("editingGroupId", stateBefore.editingGroupId ?: org.json.JSONObject.NULL)),
+        ) {
             copy(images = images.map { image ->
                 if (image.id !in selectedIds) image
                 else rotateImageAroundPivot(image, pivot, effectiveDelta)
@@ -1690,7 +1723,10 @@ class PockRefViewModelTransform(private val mainVm: PockRefViewModel) {
             !stateBefore.isImageLocked(id)
         }
         if (transformableIds.isEmpty()) return
-        mainVm.mutateScene {
+        mainVm.mutateScene(
+            nativeCommand = org.json.JSONObject().put("type", "flip")
+                .put("ids", org.json.JSONArray(transformableIds)).put("horizontal", horizontal),
+        ) {
             copy(images = images.map { image ->
                 if (image.id !in transformableIds) image
                 else if (horizontal) image.copy(flipX = !image.flipX)
@@ -1973,6 +2009,7 @@ class PockRefViewModelTransform(private val mainVm: PockRefViewModel) {
     }
 
     fun undo() {
+        mainVm.coreCoordinator.flush()
         val entry = mainVm.undoStack.removeLastOrNull() ?: return
         val currentState = mainVm._uiState.value
         // The state we are about to leave behind is the redo target.
@@ -1982,9 +2019,11 @@ class PockRefViewModelTransform(private val mainVm: PockRefViewModel) {
             is HistoryEntry.Snapshot -> applyHistoryEntry(entry)
             is HistoryEntry.Diff -> applyDiffForward(invertDiff(entry.diff, currentState))
         }
+        mainVm._uiState.value = mainVm.coreCoordinator.history(currentState, mainVm._uiState.value, redo = false)
     }
 
     fun redo() {
+        mainVm.coreCoordinator.flush()
         val entry = mainVm.redoStack.removeLastOrNull() ?: return
         val currentState = mainVm._uiState.value
         mainVm.undoStack.addLast(currentState.toHistoryEntry())
@@ -1993,6 +2032,7 @@ class PockRefViewModelTransform(private val mainVm: PockRefViewModel) {
             is HistoryEntry.Snapshot -> applyHistoryEntry(entry)
             is HistoryEntry.Diff -> applyDiffForward(entry.diff)
         }
+        mainVm._uiState.value = mainVm.coreCoordinator.history(currentState, mainVm._uiState.value, redo = true)
     }
 
     /**

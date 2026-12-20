@@ -13,6 +13,7 @@ import com.pockref.app.model.SceneGroup
 import com.pockref.app.model.SceneImage
 import com.pockref.app.model.Size2D
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -30,6 +31,86 @@ class PurV2DesktopCompatibilityTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
     private val codec = PurSceneCodec()
+
+    @Test
+    fun v1RangesBeyondUnsignedIntDoNotReadAnEarlierImage() {
+        val expected = asset("image-1.png")
+        val source = File.createTempFile("pockref-v1-large-offset-", ".pur", context.cacheDir)
+        val imageOffset = (1L shl 32) + 224L
+        val parser = PurFileParser()
+        try {
+            RandomAccessFile(source, "rw").use { file ->
+                val version = "1.3.1".toByteArray(Charsets.UTF_16BE)
+                file.writeInt(version.size)
+                file.write(version)
+                file.writeShort(1)
+                file.writeShort(0)
+                file.writeLong(imageOffset + expected.size)
+                file.writeInt(0)
+                file.writeInt(0)
+                // A wrapped Int offset would select this unrelated image.
+                file.seek(224L)
+                file.write(asset("image-2.png"))
+                file.seek(imageOffset)
+                file.write(expected)
+                file.writeInt(1)
+                file.writeLong(imageOffset)
+                file.writeLong(imageOffset + expected.size)
+            }
+
+            val image = parser.parseFromFile(source).images.single()
+            assertEquals(-1, image.imageByteOffset)
+            assertEquals(imageOffset, image.sourceOffset)
+            assertEquals(expected.size.toLong(), image.sourceLength)
+            parser.release()
+            assertArrayEquals(expected, ImageSourceReader.read(image))
+        } finally {
+            parser.release()
+            source.delete()
+        }
+    }
+
+    @Test
+    fun v2SavingUsesTheFileRangeAndPublishedBackingSurvivesRebind() {
+        val expected = asset("image-1.png")
+        val source = File.createTempFile("pockref-v2-file-source-", ".bin", context.cacheDir)
+        var saved: File? = null
+        var next: File? = null
+        var retained: File? = null
+        try {
+            source.outputStream().use { output ->
+                output.write(ByteArray(17))
+                output.write(expected)
+                output.write(asset("image-2.png"))
+            }
+            val original = image(3, Offset.Zero).copy(
+                sourcePath = source.absolutePath,
+                sourceOffset = 17,
+                sourceLength = expected.size.toLong(),
+            )
+            val savedFile = save(PockRefScene(images = listOf(original)), "android-file-range.pur")
+            saved = savedFile
+            withDatabase(savedFile) { db ->
+                db.rawQuery("SELECT data FROM images", null).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertArrayEquals(expected, cursor.getBlob(0))
+                }
+            }
+            val loaded = codec.readFromFile(savedFile).images.single()
+            retained = File(loaded.sourcePath!!)
+            val nextFile = save(sampleScene(), "android-file-range-next.pur")
+            next = nextFile
+            codec.readFromFile(nextFile)
+            codec.release()
+            assertArrayEquals(expected, ImageSourceReader.read(loaded))
+        } finally {
+            codec.release()
+            retained?.delete()
+            source.delete()
+            saved?.delete()
+            next?.delete()
+        }
+    }
 
     @Test
     fun savedGeometryMatchesDesktopStreamsAndWorldCoordinates() {
@@ -111,10 +192,67 @@ class PurV2DesktopCompatibilityTest {
             }
         }
         val loaded = codec.readFromFile(file)
+        assertFalse("Shared native notes/drawings belong to annotation layers", loaded.requiresGroupFlattening)
         assertEquals(1, loaded.groups.size)
         assertEquals(2, loaded.groups.single().imageIds.size)
         assertEquals("Geometry check", loaded.markupTexts.single().text)
         assertEquals(1, loaded.markupStrokes.size)
+    }
+
+    @Test
+    fun nativeMarkupGroupsStillRequireFlatteningForUnrepresentedOrMixedContents() {
+        val images = sampleScene().images
+        val scene = PockRefScene(
+            images = images,
+            groups = listOf(SceneGroup(name = "Image group", imageIds = images.take(2).map { it.id })),
+            markupTexts = listOf(CanvasMarkupText(text = "Shared note", position = Offset.Zero, fontSize = 24f)),
+            markupStrokes = listOf(CanvasMarkupStroke(points = listOf(Offset.Zero, Offset(10f, 10f)))),
+        )
+        val mutations: List<Pair<String, (SQLiteDatabase) -> Unit>> = listOf(
+            "missing-shared-document" to { db -> db.execSQL("DELETE FROM pockref_metadata") },
+            "uncovered-native-note" to { db ->
+                db.execSQL("UPDATE items SET id = id + 10000 WHERE id IN (SELECT id FROM items_notes)")
+                db.execSQL("UPDATE items_notes SET id = id + 10000")
+            },
+            "unsupported-shared-document" to { db ->
+                val metadata = db.rawQuery("SELECT json FROM pockref_metadata", null).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    JSONObject(String(cursor.getBlob(0), Charsets.UTF_8))
+                }
+                metadata.getJSONObject("annotationDocument").put("schemaVersion", Int.MAX_VALUE)
+                db.execSQL("UPDATE pockref_metadata SET json=?", arrayOf(metadata.toString().toByteArray(Charsets.UTF_8)))
+            },
+            "unknown-native-item" to { db -> db.execSQL("DELETE FROM items_notes") },
+            "mixed-image-and-markup-group" to { db ->
+                db.execSQL("""
+                    UPDATE items SET parent = (
+                        SELECT MIN(parent) FROM items
+                        WHERE id IN (SELECT id FROM items_images) AND parent >= 0
+                    )
+                    WHERE id IN (SELECT id FROM items_notes)
+                """.trimIndent())
+            },
+            "nested-markup-group" to { db ->
+                db.execSQL("""
+                    UPDATE items SET parent = (
+                        SELECT MIN(parent) FROM items
+                        WHERE id IN (SELECT id FROM items_images) AND parent >= 0
+                    )
+                    WHERE id IN (SELECT parent FROM items WHERE id IN (SELECT id FROM items_notes))
+                """.trimIndent())
+            },
+        )
+        for ((name, mutation) in mutations) {
+            val file = save(scene, "android-markup-group-$name.pur")
+            try {
+                assertFalse("$name starts with supported annotation groups", codec.readFromFile(file).requiresGroupFlattening)
+                rewriteDatabase(file, mutation)
+                assertTrue(name, codec.readFromFile(file).requiresGroupFlattening)
+            } finally {
+                codec.release()
+                file.delete()
+            }
+        }
     }
 
     @Test

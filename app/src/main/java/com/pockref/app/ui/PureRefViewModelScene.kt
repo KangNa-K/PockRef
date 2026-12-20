@@ -176,7 +176,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
             // Advance the cascade for the next image.
             cascadeY += baseHeight + imageSpacing
         }
-        return ClipboardImportResult(imported, failedCount)
+        return ClipboardImportResult(imported.map(mainVm.coreCoordinator.runtime::compactImage), failedCount)
     }
 
     /**
@@ -271,7 +271,8 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                             zIndex = totalIndex,
                             displayWidth = columnWidth,
                         )
-                    }.let { layoutDroppedImages(it, dropState, positionInWindow) }
+                    }.map(mainVm.coreCoordinator.runtime::compactImage)
+                        .let { layoutDroppedImages(it, dropState, positionInWindow) }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 dragPermission?.release()
@@ -427,7 +428,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                             return@mapIndexedNotNull null
                         }
                         preview.bitmap.recycle()
-                        importedImage
+                        mainVm.coreCoordinator.runtime.compactImage(importedImage)
                     }
                     images to failures
                 }
@@ -564,7 +565,9 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                     withContext(Dispatchers.IO) {
                         mainVm.takePersistableSceneAccess(uri)
                         mainVm.openSceneFile(uri).use { sceneFile ->
-                            mainVm.codec.readFromFile(sceneFile.file)
+                            val kotlinScene = mainVm.codec.readFromFile(sceneFile.file)
+                            val scene = mainVm.coreCoordinator.runtime.readScene(sceneFile.file.absolutePath, kotlinScene)
+                            mainVm.coreCoordinator.runtime.compactSources(scene)
                         }
                     }
                 }
@@ -665,6 +668,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                     transientDragDelta = Offset.Zero,
                 ).clearPosterizePreview()
             }
+            mainVm.coreCoordinator.reset(scene)
             mainVm.lastSaveSnapshotHash = mainVm.computeQuickHash(mainVm._uiState.value.toScene())
             mainVm.syncDirectSaveState()
             mainVm.batchController.fitToScreen()
@@ -727,6 +731,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                 transientDragDelta = Offset.Zero,
             ).clearPosterizePreview()
         }
+        mainVm.coreCoordinator.reset(scene)
         mainVm.syncDirectSaveState()
         mainVm.batchController.fitToScreen()
     }
@@ -785,11 +790,8 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         val config = ImageOptimizer.saveOptimizeConfig()
 
         val lazyTasks = scene.images.mapNotNull { image ->
-            val estimatedSize = when {
-                image.imageBytes.isNotEmpty() -> image.imageBytes.size
-                image.imageByteLength > 0 -> image.imageByteLength
-                else -> 0
-            }
+            val estimatedSize = com.pockref.app.data.ImageSourceReader.length(image)
+                .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
             if (estimatedSize < config.minCompressThreshold) return@mapNotNull null
             ImageOptimizer.LazyBatchTask(
                 imageId = image.id,
@@ -863,6 +865,10 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                                 intrinsicHeight = newHeight,
                                 imageByteOffset = -1,
                                 imageByteLength = 0,
+                                sourcePath = null,
+                                sourceOffset = 0L,
+                                sourceLength = 0L,
+                                sourceHash = null,
                             )
                         } else image
                     }
@@ -978,6 +984,10 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                                 intrinsicHeight = newHeight,
                                 imageByteOffset = -1,
                                 imageByteLength = 0,
+                                sourcePath = null,
+                                sourceOffset = 0L,
+                                sourceLength = 0L,
+                                sourceHash = null,
                             )
                         } else image
                     }
@@ -1060,7 +1070,17 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                     val t0 = System.nanoTime()
                     val cacheDir = mainVm.getApplication<Application>().cacheDir
                     mainVm.sceneFileWriter.write(
-                        encode = { mainVm.codec.writePureRefCompatible(scene, it, cacheDir) },
+                        encode = { output ->
+                            val staged = File.createTempFile("core-save-", ".pur", cacheDir)
+                            try {
+                                mainVm.coreCoordinator.runtime.writeScene(scene, staged, "pureRefV2") { file ->
+                                    file.outputStream().use { mainVm.codec.writePureRefCompatible(scene, it, cacheDir) }
+                                }
+                                staged.inputStream().use { it.copyTo(output) }
+                            } finally {
+                                staged.delete()
+                            }
+                        },
                         openDestination = {
                             mainVm.takePersistableSceneAccess(uri)
                             mainVm.contentResolver.openOutputStream(uri, if (truncate) "wt" else "w")
@@ -1106,7 +1126,10 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                 if (datFile.exists()) {
                     val bytes = datFile.readBytes()
                     val mime = if (mimeFile.exists()) mimeFile.readText() else image.mimeType
-                    image.copy(imageBytes = bytes, mimeType = mime)
+                    mainVm.coreCoordinator.runtime.compactImage(image.copy(
+                        imageBytes = bytes, mimeType = mime, imageByteOffset = -1, imageByteLength = 0,
+                        sourcePath = null, sourceOffset = 0L, sourceLength = 0L, sourceHash = null,
+                    ))
                 } else image
             }
 
@@ -1866,7 +1889,13 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         // the handles back to the edges.
         val storedCrop = if (cropRect.left <= 0.001f && cropRect.top <= 0.001f &&
             cropRect.right >= 0.999f && cropRect.bottom >= 0.999f) null else cropRect
-        mainVm.mutateScene {
+        val nativeCrop = org.json.JSONObject().put("type", "crop").put("imageId", cropId)
+            .put("cropRect", org.json.JSONObject().put("left", cropRect.left).put("top", cropRect.top)
+                .put("right", cropRect.right).put("bottom", cropRect.bottom))
+            .put("policy", org.json.JSONObject().put("globalImageLock", state.globalImageLock)
+                .put("requiresGroupFlattening", state.requiresGroupFlattening)
+                .put("editingGroupId", state.editingGroupId ?: org.json.JSONObject.NULL))
+        mainVm.mutateScene(nativeCommand = nativeCrop) {
             copy(
                 images = images.map { img ->
                     if (img.id != cropId) img else img.copy(
@@ -1874,11 +1903,10 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                         displaySize = Size2D(newDisplayW, newDisplayH),
                     )
                 },
-                cropImageId = null,
-                cropRect = CropRect(),
-                cropAspect = CropAspect.FREE,
-                cropRotation = 0f,
             )
+        }
+        mainVm._uiState.update {
+            it.copy(cropImageId = null, cropRect = CropRect(), cropAspect = CropAspect.FREE, cropRotation = 0f)
         }
     }
 
@@ -2041,6 +2069,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                 cropImageId = null,
             )
         }
+        mainVm.coreCoordinator.reset()
     }
 
     fun clearSaveAsTrigger() {
@@ -2125,7 +2154,10 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                     buffer.toByteArray()
                 }
             }
-            image.copy(imageBytes = pngBytes, mimeType = "image/png")
+            image.copy(
+                imageBytes = pngBytes, mimeType = "image/png", imageByteOffset = -1, imageByteLength = 0,
+                sourcePath = null, sourceOffset = 0L, sourceLength = 0L, sourceHash = null,
+            )
         }
     )
 

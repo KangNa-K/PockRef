@@ -657,6 +657,7 @@ private fun createDocumentInTree(
 internal fun PockRefApp(
     state: PockRefUiState,
     onAction: (PockRefAction) -> Unit,
+    coreRuntime: com.pockref.app.core.CoreRuntime? = null,
     imageLazyLoader: com.pockref.app.data.PurFileParser? = null,
     imageDecoder: com.pockref.app.data.SceneImageDecoder? = null,
     errorsFlow: SharedFlow<UiError>? = null,
@@ -890,7 +891,13 @@ internal fun PockRefApp(
     val activeHoverImageId = pinnedHoverPreview.value?.imageId ?: state.hoverPreviewImageId
     val colorPanelAboveHover = activeHoverImageId != null && hoverProgress > 0f &&
         canvasBitmapCache.containsKey(activeHoverImageId) && colorPanelBounds.value != null
-    val canvasBitmapWorkingSet = remember { CanvasBitmapWorkingSet() }
+    val canvasBitmapWorkingSet = remember(coreRuntime) {
+        CanvasBitmapWorkingSet(
+            mode = coreRuntime?.mode ?: com.pockref.app.core.CoreMode.KOTLIN,
+            report = { message, error -> coreRuntime?.recordDiagnostic(message, error) },
+        )
+    }
+    DisposableEffect(canvasBitmapWorkingSet) { onDispose { canvasBitmapWorkingSet.close() } }
     val canvasTileCache = remember {
         mutableStateMapOf<com.pockref.app.data.ImageTileKey, ImageBitmap>()
     }
@@ -925,7 +932,7 @@ internal fun PockRefApp(
 
     LaunchedEffect(
         gifImagesForPlayback.map { image ->
-            listOf(image.id, image.imageBytes.size, image.imageByteOffset, image.imageByteLength)
+            listOf(image.id, imageFingerprint(image), image.imageByteOffset, image.imageByteLength)
         },
         imageDecoder,
         imageLazyLoader,
@@ -990,9 +997,9 @@ internal fun PockRefApp(
     // The fix: track (imageBytes.size, intrinsicWidth, intrinsicHeight)
     // as the cache-invalidation key. Any change to any of these three
     // evicts the cached bitmap for that image.
-    val imageCacheKeys = remember { mutableStateMapOf<String, Triple<Int, Int, Int>>() }
-    DisposableEffect(state.images.map { it.id to Triple(it.imageBytes.size, it.intrinsicWidth, it.intrinsicHeight) }) {
-        val newKeys = state.images.associate { it.id to Triple(it.imageBytes.size, it.intrinsicWidth, it.intrinsicHeight) }
+    val imageCacheKeys = remember { mutableStateMapOf<String, Triple<String, Int, Int>>() }
+    DisposableEffect(state.images.map { it.id to Triple(imageFingerprint(it), it.intrinsicWidth, it.intrinsicHeight) }) {
+        val newKeys = state.images.associate { it.id to Triple(imageFingerprint(it), it.intrinsicWidth, it.intrinsicHeight) }
         newKeys.forEach { (id, newKey) ->
             val oldKey = imageCacheKeys[id]
             if (oldKey != null && oldKey != newKey) {
@@ -1510,6 +1517,7 @@ internal fun PockRefApp(
                 canvasBitmapCache = canvasBitmapCache,
                 canvasBitmapWorkingSet = canvasBitmapWorkingSet,
                 canvasTileCache = canvasTileCache,
+                coreRuntime = coreRuntime,
                 posterizeCache = posterizeCache,
                 gifFrameBitmapCache = gifFrameBitmapCache,
             )
@@ -2012,6 +2020,7 @@ private fun CanvasTools(visible: Boolean, content: @Composable BoxScope.() -> Un
 private fun CanvasPanel(
     state: PockRefUiState,
     onAction: (PockRefAction) -> Unit,
+    coreRuntime: com.pockref.app.core.CoreRuntime?,
     onOpenScene: () -> Unit,
     chromePolicy: CanvasChromePolicy,
     showMinimap: Boolean,
@@ -2087,6 +2096,7 @@ private fun CanvasPanel(
             bitmapCache = canvasBitmapCache,
             bitmapWorkingSet = canvasBitmapWorkingSet,
             tileCache = canvasTileCache,
+            coreRuntime = coreRuntime,
             posterizeCache = posterizeCache,
             gifFrameBitmapCache = gifFrameBitmapCache,
             gifPlaybackSources = gifPlaybackSources,
@@ -3385,6 +3395,7 @@ private fun BoxScope.CropOverlay(
             // FALSE for disk-backed images — that's the
             // "image not rendered" bug the user reported.
             val resolved: ByteArray? = when {
+                cropImage.sourcePath != null -> com.pockref.app.data.ImageSourceReader.read(cropImage)
                 cropImage.imageByteOffset >= 0 && cropImage.imageByteLength > 0 ->
                     imageBytesResolver(cropImage.imageByteOffset, cropImage.imageByteLength)
                 cropImage.imageBytes.isNotEmpty() -> cropImage.imageBytes
@@ -5000,9 +5011,10 @@ private fun formatRelativeAge(thenMs: Long, nowMs: Long): String {
  * would return the stale decoded bitmap. We therefore hash the raw bytes so
  * a different payload invalidates the cache entry automatically.
  */
-private fun imageFingerprint(image: SceneImage): Pair<Int, String> {
-    return image.imageBytes.size to image.mimeType
-}
+private fun imageFingerprint(image: SceneImage): String =
+    "${image.mimeType}:${image.sourceHash ?: image.sourcePath.orEmpty()}:" +
+        "${image.sourceOffset}:${image.sourceLength}:${image.imageByteOffset}:${image.imageByteLength}:" +
+        "${if (image.imageBytes.isEmpty()) 0 else System.identityHashCode(image.imageBytes)}:${image.imageBytes.size}"
 
 // V_NOW (2026-06-16 user feedback "为什么我的应用会闪退",
 // logcat: java.lang.RuntimeException: Canvas: trying to draw
@@ -5089,6 +5101,7 @@ private fun decodeSampledBitmap(
 private fun PockRefCanvas(
     showHdControl: Boolean,
     state: PockRefUiState,
+    coreRuntime: com.pockref.app.core.CoreRuntime?,
     modifier: Modifier = Modifier,
     onAction: (PockRefAction) -> Unit,
     hoverProgress: Float,
@@ -5210,9 +5223,16 @@ private fun PockRefCanvas(
         imageDecoder?.let { decoder ->
             com.pockref.app.data.ImageTilePipeline<android.graphics.Bitmap>(
                 decodeTile = { image, request -> decoder.decodeTile(image, request) },
+                discardTile = android.graphics.Bitmap::recycle,
             )
         }
     }
+    val nativeTiles = remember(coreRuntime) {
+        com.pockref.app.core.CoreTileCache(coreRuntime?.mode ?: com.pockref.app.core.CoreMode.KOTLIN) { message, error ->
+            coreRuntime?.recordDiagnostic(message, error)
+        }
+    }
+    DisposableEffect(nativeTiles) { onDispose { nativeTiles.close() } }
 
     val colorSamplerContext = androidx.compose.ui.platform.LocalContext.current
     val currentHoverProgress by rememberUpdatedState(hoverProgress)
@@ -5253,6 +5273,8 @@ private fun PockRefCanvas(
     }
     val panCoalescer = remember { CanvasPanFrameCoalescer() }
     val panFrameRequests = remember { Channel<Unit>(Channel.CONFLATED) }
+    val tileRefreshQueue = remember { com.pockref.app.core.CoreTileRefreshQueue() }
+    DisposableEffect(tileRefreshQueue) { onDispose { tileRefreshQueue.close() } }
     var canvasPanPresentationOffset by remember { mutableStateOf<Offset?>(null) }
     var canvasPanLastCommittedOffset by remember { mutableStateOf<Offset?>(null) }
     fun flushQueuedCanvasPan() {
@@ -5432,7 +5454,7 @@ private fun PockRefCanvas(
         state.images.map {
             listOf(
                 it.id,
-                it.imageBytes.size,
+                imageFingerprint(it),
                 it.imageByteOffset,
                 it.imageByteLength,
                 it.mimeType,
@@ -5491,14 +5513,18 @@ private fun PockRefCanvas(
         }
     }
 
-    suspend fun requestVisibleTiles() {
-        if (tileCacheImageId != currentTileImageId) {
-            tileCache.clear()
-            tileCacheImageId = currentTileImageId
-        }
+    fun tileSourceKey(image: SceneImage): String =
+        "${image.id}:${imageFingerprint(image)}:${image.intrinsicWidth}:${image.intrinsicHeight}"
 
+    suspend fun requestVisibleTiles() {
         val activeImage = currentTileImageId?.let { id ->
             currentState.images.firstOrNull { it.id == id }
+        }
+        val tileSourceIdentity = activeImage?.let(::tileSourceKey)
+        if (tileCacheImageId != tileSourceIdentity) {
+            tileCache.clear()
+            nativeTiles.reset()
+            tileCacheImageId = tileSourceIdentity
         }
         val tilePipelineSnapshot = currentTilePipeline
         if (tilePipelineSnapshot == null || activeImage == null ||
@@ -5509,6 +5535,7 @@ private fun PockRefCanvas(
             )
         ) {
             tileCache.clear()
+            nativeTiles.reset()
             return
         }
 
@@ -5520,18 +5547,53 @@ private fun PockRefCanvas(
             viewportHeight = renderViewportSize.height,
             bufferPx = 0f,
         )
-        val requests = ImageTilePlanner.visibleTiles(activeImage, viewport)
+        fun kotlinTiles() = ImageTilePlanner.visibleTiles(activeImage, viewport)
+        val requests = coreRuntime?.visibleTiles(activeImage, viewport) {
+            kotlinTiles().map { request ->
+                com.pockref.core.NativeTile(
+                    activeImage.id, request.key.column.toUInt(), request.key.row.toUInt(),
+                    request.sourceLeft.toUInt(), request.sourceTop.toUInt(),
+                    request.sourceWidth.toUInt(), request.sourceHeight.toUInt(),
+                )
+            }
+        }?.map { tile ->
+            com.pockref.app.data.ImageTileRequest(
+                com.pockref.app.data.ImageTileKey(tile.imageId, tile.column.toInt(), tile.row.toInt()),
+                tile.sourceLeft.toInt(), tile.sourceTop.toInt(), tile.sourceWidth.toInt(), tile.sourceHeight.toInt(),
+            )
+        } ?: kotlinTiles()
         val keepKeys = requests
             .take(MAX_TILE_CACHE_ENTRIES)
             .mapTo(mutableSetOf()) { it.key }
-        tileCache.keys
-            .filter { it !in keepKeys }
-            .forEach { tileCache.remove(it) }
-        val missing = requests.filter { it.key in keepKeys && it.key !in tileCache }
-        tilePipelineSnapshot.decode(activeImage, missing) { decoded ->
-            if (decoded.request.key in keepKeys) {
-                tileCache[decoded.request.key] = decoded.bitmap.asImageBitmap()
+        if (!nativeTiles.active) {
+            tileCache.keys.filter { it !in keepKeys }.forEach { tileCache.remove(it) }
+        }
+        val work = nativeTiles.prepare(
+            checkNotNull(tileSourceIdentity),
+            requests.filter { it.key in keepKeys }, tileCache.keys,
+        ) { tileCache.remove(it) }
+        val byKey = work.associateBy { it.request.key }
+        try {
+            tilePipelineSnapshot.decode(activeImage, work.map { it.request }) { decoded ->
+                val lease = byKey[decoded.request.key]
+                val currentImage = currentState.images.firstOrNull { it.id == activeImage.id }
+                val sourceStillCurrent = currentTileImageId == activeImage.id &&
+                    currentImage != null && tileSourceKey(currentImage) == tileSourceIdentity &&
+                    ImageTilePolicy.shouldRequestTiles(
+                        image = currentImage,
+                        canvasScale = currentState.canvasScale,
+                        isHdDisplayActive = true,
+                    )
+                if (decoded.request.key in keepKeys && sourceStillCurrent && lease != null &&
+                    nativeTiles.complete(lease, decoded.bitmap.allocationByteCount.toLong()) { tileCache.remove(it) }
+                ) {
+                    tileCache[decoded.request.key] = decoded.bitmap.asImageBitmap()
+                } else {
+                    decoded.bitmap.recycle()
+                }
             }
+        } finally {
+            nativeTiles.finish(work)
         }
     }
 
@@ -5547,7 +5609,12 @@ private fun PockRefCanvas(
         tilePipeline,
     ) {
         requestViewportDecode()
-        requestVisibleTiles()
+        tileRefreshQueue.request()
+    }
+
+    val latestTileRefresh by rememberUpdatedState<suspend () -> Unit> { requestVisibleTiles() }
+    LaunchedEffect(tileRefreshQueue) {
+        tileRefreshQueue.consume { latestTileRefresh() }
     }
 
     LaunchedEffect(state.canvasOffset) {
@@ -5559,7 +5626,7 @@ private fun PockRefCanvas(
             .debounceCanvasPanViewportUpdates()
             .collectLatest {
                 requestViewportDecode()
-                requestVisibleTiles()
+                tileRefreshQueue.request()
             }
     }
 
@@ -10494,6 +10561,7 @@ private fun resolveGifBytes(
     imageLazyLoader: com.pockref.app.data.PurFileParser?,
 ): ByteArray? {
     if (!isGifMimeType(image.mimeType)) return null
+    if (image.sourcePath != null) return com.pockref.app.data.ImageSourceReader.read(image)
     if (image.imageBytes.isNotEmpty()) return image.imageBytes
     return if (image.imageByteOffset >= 0 && image.imageByteLength > 0) {
         imageDecoder?.readImageBytes(image.imageByteOffset, image.imageByteLength)

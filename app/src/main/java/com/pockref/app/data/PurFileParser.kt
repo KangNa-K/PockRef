@@ -338,15 +338,16 @@ class PurFileParser {
             try {
                 val privateMetadata = readV2PockRefMetadata(db)
                 val images = FileOutputStream(imagesFile).use { output ->
-                    readV2SceneImages(db, output, privateMetadata)
+                    readV2SceneImages(db, output, imagesFile, privateMetadata)
                 }
                 val shared = privateMetadata?.let(SharedMarkupCodec::decode)
                 val nativeIDs = privateMetadata?.optJSONArray("sharedMarkupNativeItemIDs")?.let { ids ->
                     (0 until ids.length()).map { ids.getLong(it).toString() }.toSet()
                 } ?: emptySet()
-                val notes = readV2Notes(db).filterNot { shared != null && shared.warning == null && it.id.removePrefix("pur-v2-note-") in nativeIDs }
-                val drawings = readV2DrawingImages(db).filterNot { shared != null && shared.warning == null && it.id.removePrefix("pur-v2-drawing-") in nativeIDs }
-                val groupRead = readV2SceneGroups(db)
+                val sharedNativeIDs = nativeIDs.takeIf { shared != null && shared.warning == null } ?: emptySet()
+                val notes = readV2Notes(db).filterNot { it.id.removePrefix("pur-v2-note-") in sharedNativeIDs }
+                val drawings = readV2DrawingImages(db).filterNot { it.id.removePrefix("pur-v2-drawing-") in sharedNativeIDs }
+                val groupRead = readV2SceneGroups(db, sharedNativeIDs)
                 val groups = mergeV2Groups(groupRead.groups, privateMetadata)
                 val name = privateMetadata?.optString("displayName")?.takeIf { it.isNotBlank() }
                     ?: readV2DisplayName(db)
@@ -489,7 +490,7 @@ class PurFileParser {
         buildSet { for (index in 0 until array.length()) array.optString(index).takeIf(String::isNotBlank)?.let(::add) }
     }.orEmpty()
 
-    private fun readV2SceneGroups(db: SQLiteDatabase): V2GroupReadResult {
+    private fun readV2SceneGroups(db: SQLiteDatabase, sharedNativeIDs: Set<String>): V2GroupReadResult {
         val hasGroupTable = runCatching {
             db.rawQuery(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'items_groups'",
@@ -543,8 +544,24 @@ class PurFileParser {
                     if (childId in groupIds && parentId in groupIds) nested = true
                 }
             }
+            val sharedMarkupItemIds = mutableSetOf<Long>()
+            if (sharedNativeIDs.isNotEmpty()) {
+                db.rawQuery("SELECT id FROM items_notes UNION SELECT id FROM items_drawings", emptyArray()).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(0)
+                        if (id.toString() in sharedNativeIDs) sharedMarkupItemIds += id
+                    }
+                }
+            }
+            // Dedicated annotation groups are represented by the decoded shared
+            // document. Image/annotation mixtures and nested groups still need flattening.
+            val sharedMarkupGroupIds = parentByItem.entries
+                .groupBy({ it.value }, { it.key })
+                .filterValues { children -> children.all { it in sharedMarkupItemIds } }
+                .keys
             val unsupportedGroupContents = parentByItem.any { (childId, parentId) ->
-                parentId in groupIds && childId !in imageItemIds && childId !in groupIds
+                parentId in groupIds && childId !in imageItemIds && childId !in groupIds &&
+                    parentId !in sharedMarkupGroupIds
             }
 
             val groups = rows.mapNotNull { row ->
@@ -650,6 +667,7 @@ class PurFileParser {
     private fun readV2SceneImages(
         db: SQLiteDatabase,
         imageOutput: FileOutputStream,
+        imageSource: File,
         privateMetadata: JSONObject?,
     ): List<SceneImage> {
         val columns = db.rawQuery("PRAGMA table_info(items)",null).use { cursor ->
@@ -716,8 +734,11 @@ class PurFileParser {
                         ?: "image_$itemId",
                     mimeType = formatMimeType(format),
                     imageBytes = ByteArray(0),
-                    imageByteOffset = blob.offset.toInt(),
+                    imageByteOffset = if (blob.offset <= Int.MAX_VALUE) blob.offset.toInt() else -1,
                     imageByteLength = blob.length,
+                    sourcePath = imageSource.absolutePath,
+                    sourceOffset = blob.offset,
+                    sourceLength = blob.length.toLong(),
                     intrinsicWidth = width,
                     intrinsicHeight = height,
                     center = center,
@@ -1110,7 +1131,9 @@ class PurFileParser {
             )
         }
 
-        val indexSize = if (indexOffset in 1 until fileLength) (fileLength - indexOffset).toInt() else 0
+        val indexLength = if (indexOffset in 1 until fileLength) fileLength - indexOffset else 0L
+        require(indexLength <= Int.MAX_VALUE) { "V1 index exceeds supported metadata size: $indexLength" }
+        val indexSize = indexLength.toInt()
 
         val desktopEntrySize = 12
         val legacyEntrySize = 20
@@ -1186,7 +1209,11 @@ class PurFileParser {
 
         val transforms = if (isLegacyIndex && indexEntries.isNotEmpty()) {
             val lastImgEnd = indexEntries.maxOf { it.end }
-            val transformSize = (indexOffset - lastImgEnd).toInt()
+            val transformLength = indexOffset - lastImgEnd
+            require(transformLength <= Int.MAX_VALUE) {
+                "V1 transforms exceed supported metadata size: $transformLength"
+            }
+            val transformSize = transformLength.coerceAtLeast(0L).toInt()
             if (transformSize > 0) {
                 try {
                     raf.seek(lastImgEnd)
@@ -1219,11 +1246,11 @@ class PurFileParser {
 
         val images = mutableListOf<SceneImage>()
         for ((i, entry) in indexEntries.withIndex()) {
-            val dataLength = (entry.end - entry.start).toInt()
+            val dataLength = entry.end - entry.start
 
             try {
                 probeRaf.seek(entry.start)
-                val probeSize = minOf(dataLength, 65536)
+                val probeSize = minOf(dataLength, 65536L).toInt()
                 val probeData = ByteArray(probeSize)
                 probeRaf.readFully(probeData)
 
@@ -1232,7 +1259,7 @@ class PurFileParser {
                         // EXIF/XMP may put the JPEG frame header beyond the 64 KiB
                         // prefix. Scan only this image's bounded stream, not pixels.
                         val stream = RandomAccessFileRegionInputStream(
-                            probeRaf, entry.start, dataLength.toLong(),
+                            probeRaf, entry.start, dataLength,
                         )
                         stream.buffered().use { probeJpegSize(it) } ?: size
                     }
@@ -1286,8 +1313,11 @@ class PurFileParser {
                     name = name,
                     mimeType = mimeType,
                     imageBytes = ByteArray(0),
-                    imageByteOffset = entry.start.toInt(),
-                    imageByteLength = dataLength,
+                    imageByteOffset = if (entry.start <= Int.MAX_VALUE) entry.start.toInt() else -1,
+                    imageByteLength = if (dataLength <= Int.MAX_VALUE) dataLength.toInt() else 0,
+                    sourcePath = file.absolutePath,
+                    sourceOffset = entry.start,
+                    sourceLength = dataLength,
                     intrinsicWidth = width,
                     intrinsicHeight = height,
                     center = center,
@@ -1346,6 +1376,10 @@ class PurFileParser {
 
             val endAddress = readInt64BE(data, cursor)
             cursor += 8
+            require(endAddress >= baseOffset && endAddress - baseOffset <= data.size) {
+                "V1 transform end is outside its metadata block"
+            }
+            val recordEnd = (endAddress - baseOffset).toInt()
             val type = readInt32BE(data, cursor)
             cursor += 4
 
@@ -1400,7 +1434,7 @@ class PurFileParser {
                 cursor += 8
             }
 
-            val colorAdjust = if (cursor + 28 <= (endAddress - baseOffset).toInt() && readInt32BE(data, cursor) == COLOR_ADJUST_SENTINEL) {
+            val colorAdjust = if (cursor + 28 <= recordEnd && readInt32BE(data, cursor) == COLOR_ADJUST_SENTINEL) {
                 ColorAdjust(
                     brightness = readDoubleBE(data, cursor + 4).toFloat(),
                     contrast = readDoubleBE(data, cursor + 12).toFloat(),
@@ -1411,7 +1445,7 @@ class PurFileParser {
             }
 
             cursor += 8 + 4 + 1 + 8 + 4
-            cursor = (endAddress - baseOffset).toInt()
+            cursor = recordEnd
 
             transforms += LegacyTransform(
                 id = id,

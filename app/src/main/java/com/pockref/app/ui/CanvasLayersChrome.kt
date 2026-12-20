@@ -53,6 +53,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import com.pockref.app.data.ImageSourceReader
 import com.pockref.app.data.SceneImageDecoder
 import com.pockref.app.model.PockRefUiState
 import com.pockref.app.model.SceneImage
@@ -214,11 +215,12 @@ private fun CanvasLayerRow(
     val thumbnail by produceState<Bitmap?>(
         initialValue = null,
         image.id,
-        image.imageBytes.size,
+        ImageSourceReader.identity(image),
         image.imageByteOffset,
         image.imageByteLength,
         imageDecoder,
     ) {
+        value = null
         value = withContext(Dispatchers.IO) {
             runCatching { imageDecoder?.decodeThumbnail(image)?.bitmap }.getOrNull()
         }

@@ -7,18 +7,61 @@ import com.android.build.api.dsl.ApkSigningConfig
 import java.io.File
 import java.util.Properties
 
+val coreMode = providers.gradleProperty("coreMode").orElse("KOTLIN").map {
+    it.uppercase().also { mode ->
+        require(mode in setOf("KOTLIN", "SHADOW", "RUST")) { "Invalid coreMode $mode" }
+    }
+}
+val nativeBindings = layout.buildDirectory.dir("generated/rust/kotlin")
+val nativeLibraries = layout.buildDirectory.dir("generated/rust/jniLibs")
+val nativeAbis = providers.gradleProperty("nativeAbis").orElse("arm64-v8a,armeabi-v7a,x86_64,x86").map { value ->
+    val abis = value.split(',').map(String::trim).distinct()
+    require(abis.isNotEmpty() && abis.all { it in setOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86") }) {
+        "Invalid nativeAbis $value"
+    }
+    abis.joinToString(",")
+}
+val sdkProperties = Properties().apply {
+    val source = rootProject.file("local.properties")
+    if (source.exists()) source.inputStream().use { load(it) }
+}
+val androidSdkPath = providers.environmentVariable("ANDROID_HOME")
+    .orElse(providers.environmentVariable("ANDROID_SDK_ROOT"))
+    .orElse(sdkProperties.getProperty("sdk.dir", ""))
+val buildRustCore by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Build the Rust engine, UniFFI Kotlin bindings and Android libraries"
+    workingDir(rootProject.projectDir)
+    inputs.files(rootProject.fileTree("native") {
+        include("**/*.rs", "**/*.toml", "**/fixtures/**", "Cargo.lock", "build-android.sh")
+        exclude("target/**")
+    })
+    inputs.file(rootProject.file("rust-toolchain.toml"))
+    inputs.property("abis", nativeAbis)
+    outputs.dir(nativeBindings)
+    outputs.dir(nativeLibraries)
+    environment("ANDROID_HOME", androidSdkPath.get())
+    environment("ANDROID_NDK_HOME", androidSdkPath.map { "$it/ndk/29.0.14206865" }.get())
+    commandLine("bash", rootProject.file("native/build-android.sh").absolutePath,
+        nativeBindings.get().asFile.absolutePath,
+        nativeLibraries.get().asFile.absolutePath, nativeAbis.get())
+}
+
 android {
     namespace = "com.pockref.app"
     compileSdk = 37
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         applicationId = "com.pockref.app"
         minSdk = 24
         targetSdk = 34
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk.abiFilters.addAll(nativeAbis.get().split(',').map(String::trim))
 
         versionCode = 68
         versionName = "2.7.0"
+        buildConfigField("String", "POCKREF_CORE_MODE", "\"${coreMode.get()}\"")
 
         vectorDrawables {
             useSupportLibrary = true
@@ -81,6 +124,11 @@ android {
             // fully covered by the keep rules. R8 is validated in release.
             isMinifyEnabled = false
             isShrinkResources = false
+            if (providers.gradleProperty("signDebugWithReleaseKey").orNull.toBoolean()) {
+                signingConfig = requireNotNull(signingConfigRelease) {
+                    "The configured release key is required for in-place device testing"
+                }
+            }
         }
         release {
             isMinifyEnabled = true
@@ -102,7 +150,14 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
+
+    sourceSets.getByName("main") {
+        kotlin.directories.add(nativeBindings.get().asFile.absolutePath)
+        jniLibs.srcDir(nativeLibraries.get().asFile)
+    }
+    sourceSets.getByName("androidTest").assets.srcDir(rootProject.file("native/fixtures"))
 
     packaging {
         resources {
@@ -111,6 +166,8 @@ android {
     }
 }
 
+tasks.named("preBuild").configure { dependsOn(buildRustCore) }
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
@@ -118,6 +175,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("net.java.dev.jna:jna:5.17.0@aar")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

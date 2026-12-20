@@ -591,12 +591,8 @@ class PurSceneCodec {
     }
 
     private fun openImageInputStream(image: SceneImage): InputStream {
-        if (image.imageBytes.isNotEmpty()) return ByteArrayInputStream(image.imageBytes)
-        if (image.imageByteOffset >= 0 && image.imageByteLength > 0) {
-            return purFileParser.openImageInputStream(image.imageByteOffset, image.imageByteLength)
-                ?: error("Unable to read image data for ${image.name}")
-        }
-        error("No image data available for ${image.name}")
+        return imageDecoder.openImageInputStream(image)
+            ?: error("No image data available for ${image.name}")
     }
 
     private fun patchLegacyHeader(raf: RandomAccessFile, images: List<SceneImage>, fileLength: Long) {
@@ -656,34 +652,32 @@ class PurSceneCodec {
     val imageLazyLoader: PurFileParser get() = purFileParser
 
     private fun resolveImageBytes(image: SceneImage): ByteArray {
-        if (image.imageBytes.isNotEmpty()) return image.imageBytes
-        if (image.imageByteOffset >= 0 && image.imageByteLength > 0) {
-            // Prefer the SceneImageDecoder's RAF (same handle, same lifecycle)
-            imageDecoder.readImageBytes(image.imageByteOffset, image.imageByteLength)?.let { return it }
-            return purFileParser.readImageBytes(image.imageByteOffset, image.imageByteLength)
-                ?: error("Unable to read image data for ${image.name}")
-        }
-        error("No image data available for ${image.name}")
+        return imageDecoder.readImageBytes(image)
+            ?: error("Unable to read image data for ${image.name}")
     }
 
+    @Synchronized
     fun read(input: InputStream): PockRefScene {
-        val tempFile = File.createTempFile("pockref_input_", ".tmp")
+        val tempFile = File.createTempFile("pockref_input_", ".tmp", _cacheDir)
+        var retained = false
         try {
             val copiedBytes = tempFile.outputStream().use { out -> input.copyTo(out, 65536) }
             require(copiedBytes > 0L) { "Input stream produced 0 bytes" }
-            return readFromFile(tempFile, customImagesDiskBacked = false)
+            val scene = readFromFile(tempFile)
+            retained = scene.images.any { it.sourcePath == tempFile.absolutePath }
+            return scene
         } finally {
-            tempFile.delete()
+            if (!retained) tempFile.delete()
         }
     }
 
-    fun readFromFile(file: File): PockRefScene = readFromFile(file, customImagesDiskBacked = true)
-
-    private fun readFromFile(file: File, customImagesDiskBacked: Boolean): PockRefScene {
+    @Synchronized
+    fun readFromFile(file: File): PockRefScene {
         // A V2 parse may have installed a rotated SQLite temp file as the
         // previous scene's lazy source. It must not survive into the next
         // open, especially when the next file is a legacy PUR.
         purFileParser.release()
+        imageDecoder.release()
         val raf = RandomAccessFile(file, "r")
         try {
             val fileLen = raf.length()
@@ -693,16 +687,8 @@ class PurSceneCodec {
             raf.readFully(header)
 
             if (header.hasPrefix(MAGIC)) {
-                return if (customImagesDiskBacked) {
-                    raf.seek(MAGIC.size.toLong())
-                    readCustomSceneFromFile(raf, fileLen).also {
-                        bindLazySource(file)
-                    }
-                } else {
-                    raf.seek(0)
-                    val bytes = readAllBytes(raf, fileLen)
-                    readCustomScene(bytes)
-                }
+                raf.seek(MAGIC.size.toLong())
+                return bindLazySource(file, readCustomSceneFromFile(raf, fileLen, file))
             }
 
             if (looksLikeDesktopPur(raf, header)) {
@@ -710,8 +696,7 @@ class PurSceneCodec {
                 // silently discard editable objects and permit overwriting the source.
                 val scene = purFileParser.parseFromFile(file)
                 val extendedScene = applyLegacySceneExtension(file, scene)
-                bindLazySource(file)
-                return extendedScene
+                return bindLazySource(file, extendedScene)
             }
 
             if (looksLikeLegacyPur(header)) {
@@ -721,8 +706,7 @@ class PurSceneCodec {
                     Log.i(TAG, "Large legacy file ($fileLen bytes), using streaming parser")
                     return try {
                         val scene = purFileParser.parseFromFile(file)
-                        bindLazySource(file)
-                        applyLegacySceneExtension(file, scene)
+                        bindLazySource(file, applyLegacySceneExtension(file, scene))
                     } catch (e2: Exception) {
                         Log.w(TAG, "Desktop parser failed for large legacy file", e2)
                         throw e2
@@ -735,8 +719,7 @@ class PurSceneCodec {
                     Log.w(TAG, "OOM reading $fileLen bytes for legacy parser; falling back", oom)
                     return try {
                         val scene = purFileParser.parseFromFile(file)
-                        bindLazySource(file)
-                        applyLegacySceneExtension(file, scene)
+                        bindLazySource(file, applyLegacySceneExtension(file, scene))
                     } catch (e2: Exception) {
                         Log.w(TAG, "Desktop parser also failed for large file", e2)
                         throw oom
@@ -748,8 +731,7 @@ class PurSceneCodec {
                     Log.w(TAG, "Legacy parser failed, trying desktop parser", e)
                     try {
                         val scene = purFileParser.parseFromFile(file)
-                        bindLazySource(file)
-                        return applyLegacySceneExtension(file, scene)
+                        return bindLazySource(file, applyLegacySceneExtension(file, scene))
                     } catch (e2: Exception) {
                         Log.w(TAG, "Desktop parser also failed", e2)
                         throw e
@@ -760,8 +742,7 @@ class PurSceneCodec {
             Log.w(TAG, "All format detection methods failed, trying parseFromFile fallback")
             try {
                 val scene = purFileParser.parseFromFile(file)
-                bindLazySource(file)
-                return applyLegacySceneExtension(file, scene)
+                return bindLazySource(file, applyLegacySceneExtension(file, scene))
             } catch (e: Exception) {
                 Log.e(TAG, "parseFromFile fallback also failed", e)
                 tryReadEmbeddedImagesFallback(file, fileLen)?.let { return it }
@@ -773,10 +754,39 @@ class PurSceneCodec {
         }
     }
 
-    private fun bindLazySource(originalFile: File) {
-        val source = purFileParser.lazySourceFile ?: originalFile
+    private fun bindLazySource(originalFile: File, scene: PockRefScene): PockRefScene {
+        val parserSource = purFileParser.lazySourceFile
+        val source = if (parserSource != null && scene.images.any {
+                it.sourcePath == parserSource.absolutePath ||
+                    (it.sourcePath == null && it.imageBytes.isEmpty() &&
+                        it.imageByteOffset >= 0 && it.imageByteLength > 0)
+            }
+        ) {
+            // The parser deletes its temp paths on release. Transfer its image blob
+            // to a new path before publishing references, preserving lazy I/O for
+            // undo snapshots and in-flight saves after the next scene is opened.
+            val retained = File.createTempFile("pockref_source_", ".bin", parserSource.parentFile)
+            if (!parserSource.renameTo(retained)) {
+                retained.delete()
+                error("Unable to retain scene image source")
+            }
+            retained
+        } else {
+            parserSource ?: originalFile
+        }
         purFileParser.bindSourceFile(source)
         imageDecoder.setSourceFile(source)
+        return scene.copy(images = scene.images.map { image ->
+            val referenced = if (parserSource != null && image.sourcePath == parserSource.absolutePath) {
+                image.copy(sourcePath = source.absolutePath)
+            } else {
+                ImageSourceReader.bind(image, source)
+            }
+            // Resolve range validation while the origin is known. The source is
+            // authoritative from this point, regardless of later parser bindings.
+            if (referenced.sourcePath != null) ImageSourceReader.open(referenced)?.close()
+            referenced
+        })
     }
 
     private fun readAllBytes(raf: RandomAccessFile, fileLen: Long): ByteArray {
@@ -1267,7 +1277,7 @@ class PurSceneCodec {
         )
     }
 
-    private fun readCustomSceneFromFile(raf: RandomAccessFile, fileLen: Long): PockRefScene {
+    private fun readCustomSceneFromFile(raf: RandomAccessFile, fileLen: Long, source: File): PockRefScene {
         val version = raf.readIntLe()
         val name = raf.readStringUtf8()
         val backgroundColor = Color(raf.readLongLe().toULong())
@@ -1283,16 +1293,16 @@ class PurSceneCodec {
                 val imageLength = raf.readIntLe()
                 require(imageLength >= 0) { "Negative image byte length for $imageName" }
                 val imageOffset = raf.filePointer
-                require(imageOffset <= Int.MAX_VALUE && imageLength <= Int.MAX_VALUE) {
-                    "Custom scene image range is too large: offset=$imageOffset length=$imageLength"
-                }
                 raf.skipFully(imageLength.toLong(), fileLen)
                 val base = SceneImage(
                     id = id,
                     name = imageName,
                     mimeType = mimeType,
-                    imageByteOffset = imageOffset.toInt(),
+                    imageByteOffset = if (imageOffset <= Int.MAX_VALUE) imageOffset.toInt() else -1,
                     imageByteLength = imageLength,
+                    sourcePath = source.absolutePath.takeIf { imageLength > 0 },
+                    sourceOffset = imageOffset,
+                    sourceLength = imageLength.toLong(),
                     intrinsicWidth = raf.readIntLe(),
                     intrinsicHeight = raf.readIntLe(),
                     center = Offset(raf.readFloatLe(), raf.readFloatLe()),
@@ -2343,10 +2353,8 @@ class PurSceneCodec {
         )
     }
 
-    /**
-     * Release all resources held by this codec: the image decoder's RAF,
-     * the parser's RAF, and the disk cache. Call when closing the scene.
-     */
+    /** Closes parser handles and decoded resources. Published file references retain their backing. */
+    @Synchronized
     fun release() {
         imageDecoder.release()
         purFileParser.release()

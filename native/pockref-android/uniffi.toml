@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "com.pockref.core"
+cdylib_name = "pockref_android"
+android = true
+android_cleaner = true

@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "Unknown nested metadata",
+  "futureScene": {"revision": 7, "values": [null, true, "兼容", 9007199254740993]},
+  "images": [
+    {
+      "id": "extended-image",
+      "name": "Extended image",
+      "mimeType": "image/png",
+      "intrinsicWidth": 240,
+      "intrinsicHeight": 160,
+      "center": {"x": -12.5, "y": 23.75, "futurePoint": "retained"},
+      "displaySize": {"width": 120, "height": 120},
+      "rotationDegrees": 33,
+      "scale": 0.8,
+      "flipX": true,
+      "cropRect": {"left": 0.125, "top": 0.0625, "right": 0.625, "bottom": 0.8125},
+      "futureImage": {"nested": {"enabled": false}, "array": [1, 2, 3]},
+      "source": {"path": "app/src/androidTest/assets/pur-compat/image-1.png", "offset": 0, "length": 1250, "hash": null}
+    }
+  ],
+  "groups": [
+    {"id": "extended-group", "name": "Extended group", "imageIds": ["extended-image"], "futureGroup": {"owner": "fixture"}}
+  ]
+}

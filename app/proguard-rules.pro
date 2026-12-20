@@ -93,3 +93,9 @@
 # ---------------------------------------------------------------------------
 -dontwarn java.lang.invoke.StringConcatFactory
 -dontwarn org.jetbrains.annotations.**
+
+# UniFFI loads JNA structures and native entry points reflectively.
+-keep class com.pockref.core.** { *; }
+-keep class com.sun.jna.** { *; }
+-dontwarn java.awt.**
+-dontwarn javax.swing.**

@@ -15,6 +15,7 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.core.graphics.createBitmap
+import com.pockref.app.data.ImageSourceReader
 import com.pockref.app.model.ColorAdjust
 import com.pockref.app.model.SceneImage
 import kotlinx.coroutines.CoroutineScope
@@ -74,12 +75,11 @@ internal fun posterizeSourceToCanvasMapping(
     )
 }
 
-internal fun posterizeSourceToken(image: SceneImage): String =
-    if (image.imageBytes.isNotEmpty()) {
-        "inline:${image.imageBytes.contentHashCode()}:${image.imageBytes.size}:${image.intrinsicWidth}x${image.intrinsicHeight}"
-    } else {
-        "disk:${image.imageByteOffset}:${image.imageByteLength}:${image.intrinsicWidth}x${image.intrinsicHeight}"
-    }
+internal fun posterizeSourceToken(image: SceneImage): String {
+    val source = ImageSourceReader.identity(image)
+        ?: "legacy:${image.imageByteOffset}:${image.imageByteLength}"
+    return "$source:${image.intrinsicWidth}x${image.intrinsicHeight}"
+}
 
 internal fun posterizeCacheKeyForImage(
     image: SceneImage,

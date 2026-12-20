@@ -2,7 +2,10 @@ package com.pockref.app.ui
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import com.pockref.app.core.CoreGeometry
 import com.pockref.app.model.AlignMode
+import com.pockref.app.model.PockRefUiState
+import com.pockref.app.model.selectedGroups
 import com.pockref.app.model.SceneImage
 import com.pockref.app.model.SceneGroup
 import com.pockref.app.model.isImageLocked
@@ -279,7 +282,327 @@ internal fun imagesBounds(images: List<SceneImage>): android.graphics.RectF? {
     return android.graphics.RectF(minX, minY, maxX, maxY)
 }
 
+/** Existing Android alignment arithmetic shared by fallback and SHADOW. */
+internal fun alignImagesForBatch(selected: List<SceneImage>, mode: AlignMode, gap: Float): List<SceneImage> = when (mode) {
+        AlignMode.ALIGN_WIDTH -> {
+            // V12: align by rotated-AABB width, not by
+            // the unrotated `displaySize.width * scale`.
+            // A 100×50 image rotated 45° has AABB width
+            // 106, not 100 — the old code would have
+            // packed it on a 100-wide cell, with its
+            // corner poking out into the neighbor's
+            // space.
+            val minWidth = selected.minOf { imageRotatedFootprint(it).width }
+            val startY = selected.minOf { img ->
+                val fp = imageRotatedFootprint(img)
+                img.center.y - fp.height / 2f
+            }
+            var curX = selected.minOf { img ->
+                val fp = imageRotatedFootprint(img)
+                img.center.x - fp.width / 2f
+            }
+            selected.map { img ->
+                val fp = imageRotatedFootprint(img)
+                // Solve for `scale` so the new AABB
+                // width equals `minWidth`. Using the
+                // width axis is symmetric with the
+                // height variant below.
+                val newScale = if (fp.width > 0f) (img.scale * minWidth / fp.width) else img.scale
+                val newFp = imageRotatedFootprint(img.copy(scale = newScale))
+                val result = img.copy(
+                    scale = newScale,
+                    center = Offset(curX + minWidth / 2f, startY + newFp.height / 2f),
+                )
+                curX += minWidth + gap
+                result
+            }
+        }
+        AlignMode.ALIGN_HEIGHT -> {
+            // V12: same as ALIGN_WIDTH but on the
+            // height axis.
+            val minHeight = selected.minOf { imageRotatedFootprint(it).height }
+            val startX = selected.minOf { img ->
+                val fp = imageRotatedFootprint(img)
+                img.center.x - fp.width / 2f
+            }
+            var curY = selected.minOf { img ->
+                val fp = imageRotatedFootprint(img)
+                img.center.y - fp.height / 2f
+            }
+            selected.map { img ->
+                val fp = imageRotatedFootprint(img)
+                val newScale = if (fp.height > 0f) (img.scale * minHeight / fp.height) else img.scale
+                val newFp = imageRotatedFootprint(img.copy(scale = newScale))
+                val result = img.copy(
+                    scale = newScale,
+                    center = Offset(startX + newFp.width / 2f, curY + minHeight / 2f),
+                )
+                curY += minHeight + gap
+                result
+            }
+        }
+        AlignMode.ALIGN_MAX -> {
+            // V12: align by max AABB-side length.
+            val maxDim = selected.maxOf {
+                val fp = imageRotatedFootprint(it)
+                maxOf(fp.width, fp.height)
+            }
+            val startX = selected.minOf { img ->
+                val fp = imageRotatedFootprint(img)
+                img.center.x - fp.width / 2f
+            }
+            var curY = selected.minOf { img ->
+                val fp = imageRotatedFootprint(img)
+                img.center.y - fp.height / 2f
+            }
+            selected.map { img ->
+                val fp = imageRotatedFootprint(img)
+                val currentMax = maxOf(fp.width, fp.height)
+                val newScale = img.scale * (maxDim / currentMax)
+                val newFp = imageRotatedFootprint(img.copy(scale = newScale))
+                val result = img.copy(
+                    scale = newScale.coerceIn(0.2f, 5f),
+                    center = Offset(startX + newFp.width / 2f, curY + newFp.height / 2f),
+                )
+                curY += newFp.height + gap
+                result
+            }
+        }
+        AlignMode.ALIGN_MIN -> {
+            // V12: align by min AABB-side length.
+            val minDim = selected.minOf {
+                val fp = imageRotatedFootprint(it)
+                maxOf(fp.width, fp.height)
+            }
+            val startX = selected.minOf { img ->
+                val fp = imageRotatedFootprint(img)
+                img.center.x - fp.width / 2f
+            }
+            var curY = selected.minOf { img ->
+                val fp = imageRotatedFootprint(img)
+                img.center.y - fp.height / 2f
+            }
+            selected.map { img ->
+                val fp = imageRotatedFootprint(img)
+                val currentMax = maxOf(fp.width, fp.height)
+                val newScale = img.scale * (minDim / currentMax)
+                val newFp = imageRotatedFootprint(img.copy(scale = newScale))
+                val result = img.copy(
+                    scale = newScale.coerceIn(0.2f, 5f),
+                    center = Offset(startX + newFp.width / 2f, curY + newFp.height / 2f),
+                )
+                curY += newFp.height + gap
+                result
+            }
+        }
+        // V12+: position-alignment modes. Each one
+        // snaps the requested visual edge to the
+        // reference edge, then packs along the other
+        // axis in the selected images' current order.
+        // Keeping the old "same edge" behavior alone
+        // could stack unlike-sized images on top of
+        // each other; packing keeps the action useful
+        // as a layout command instead of a collision
+        // command.
+        //
+        // Edges are read from the rotated AABB so
+        // the alignment line respects the actual
+        // visual edge (including corners sticking
+        // out due to rotation), not the unrotated
+        // rectangle.
+        AlignMode.ALIGN_LEFT,
+        AlignMode.ALIGN_RIGHT,
+        AlignMode.ALIGN_TOP,
+        AlignMode.ALIGN_BOTTOM -> alignEdgeAndPackWithoutOverlap(selected, mode, gap)
+    }
+
+/** Kotlin reference used by SHADOW and by the native-error fallback. */
+internal fun layoutImagesInViewport(
+    images: List<SceneImage>, vpW: Float, vpH: Float, existingBottom: Float?,
+): List<SceneImage> {
+    if (images.isEmpty()) return emptyList()
+    // Grid gap + canvas edge padding, in SCENE / WORLD units.
+    // Picked at 24f so the breathing room is visible at the
+    // default ~1.0 canvasScale; on a 2000px wide scene that's
+    // ~1.2% of the viewport, which feels right next to a
+    // snap threshold of 15px screen (== 15 / canvasScale
+    // world units, so at scale=1.0 the snap engages when the
+    // dragged image is within 15 world-units of a target edge
+    // — about 0.6× the grid gap, so an image can comfortably
+    // drop between two auto-laid images without immediately
+    // snapping onto the neighbor).
+    // V3: the user wanted a TIGHTER grid. V2 was
+    // 24f for both which felt "too much air" between
+    // images. 2f is "almost touching" — the user can
+    // still see the seam between two images but the
+    // packing looks dense. If we go to 0f the images
+    // literally share edges and the auto-layout
+    // doesn't visually separate them.
+    val edgePadding = 2f
+    val gap = 2f
+    val availW = vpW - edgePadding * 2f
+    val availH = vpH - edgePadding * 2f
+    val sorted = images.sortedBy { it.zIndex }
+    val n = sorted.size
+
+    if (n == 1) {
+        val img = sorted[0]
+        // Scale off the base rotated AABB (scale=1.0) so the
+        // result is an absolute scale, not relative to the
+        // image's current scale.
+        val baseFp = imageBaseFootprint(img)
+        val scaleX = if (baseFp.width > 0f) availW / baseFp.width else 1f
+        val scaleY = if (baseFp.height > 0f) availH / baseFp.height else 1f
+        val scale = min(scaleX, scaleY)
+        // When in selection mode, offset the single image below
+        // non-selected images to avoid overlap.
+        val singleOffset = existingBottom?.let { bottom ->
+            Offset(0f, bottom + gap + baseFp.height * scale / 2f)
+        } ?: Offset.Zero
+        return listOf(img.copy(center = singleOffset, scale = scale))
+    }
+
+    // V12: use each image's rotated AABB (not its unrotated
+    // rectangle) as the layout "footprint" — same call as
+    // [fitToScreen] so the two flows agree on what an image
+    // visually occupies. A 100×50 image at 45° has a 106×106
+    // footprint; a 100×50 image at 0° has 100×50. The
+    // algorithm packs rotated images by their AABB so their
+    // corners never overlap a neighbor's AABB (which would
+    // mean a visible collision in screen space).
+    val footprints = sorted.map { imageRotatedFootprint(it) }
+    // Base footprints at scale=1.0, used to back-solve the
+    // target scale from the desired AABB height. [footprints]
+    // includes each image's current [SceneImage.scale]; dividing
+    // the target AABB by that would yield `newScale / oldScale`,
+    // not the absolute scale the image needs.
+    val baseFootprints = sorted.map { imageBaseFootprint(it) }
+    // Aspect ratio of the AABB, not the unrotated rect.
+    val aspects = footprints.map { fp ->
+        if (fp.height > 0f) fp.width / fp.height else 1f
+    }
+    val totalAspect = aspects.sum()
+
+    val targetRowHeight = if (totalAspect > 0f) {
+        sqrt(availH * availW / totalAspect).coerceIn(availH / n, availH * 0.8f)
+    } else {
+        availH / ceil(sqrt(n.toFloat()))
+    }
+
+    data class RowItem(val imageIndex: Int, val aspect: Float)
+    data class Row(val items: List<RowItem>, val height: Float)
+
+    val rows = mutableListOf<Row>()
+    var idx = 0
+    while (idx < n) {
+        val rowItems = mutableListOf<RowItem>()
+        var totalRowAspect = 0f
+        while (idx < n) {
+            val aspect = aspects[idx]
+            val potentialTotalAspect = totalRowAspect + aspect
+            val potentialWidth = potentialTotalAspect * targetRowHeight + rowItems.size * gap
+            if (rowItems.isNotEmpty() && potentialWidth > availW) {
+                break
+            }
+            rowItems.add(RowItem(idx, aspect))
+            totalRowAspect += aspect
+            idx++
+        }
+        val rowHeight: Float = when {
+            idx >= n -> targetRowHeight
+            rowItems.size == 1 -> min(targetRowHeight, availW / rowItems[0].aspect)
+            else -> {
+                val justified = (availW - (rowItems.size - 1) * gap) / totalRowAspect
+                justified.coerceAtMost(availH * 0.8f)
+            }
+        }
+        rows.add(Row(rowItems, rowHeight))
+    }
+
+    val totalGridH = rows.sumOf { it.height.toDouble() }.toFloat() + (rows.size - 1) * gap
+    val globalScale = if (totalGridH > availH) availH / totalGridH else 1f
+
+    // When laying out only selected images (multi-select mode),
+    // offset the grid so it doesn't overlap with non-selected
+    // images. Compute the AABB of non-selected images and place
+    // the grid below them with a gap.
+    val offsetX: Float
+    val offsetY: Float
+    if (existingBottom != null) {
+        offsetY = existingBottom + gap + totalGridH * globalScale / 2f
+        offsetX = 0f
+    } else {
+        offsetX = 0f
+        offsetY = -totalGridH * globalScale / 2f
+    }
+
+    val result = mutableListOf<com.pockref.app.model.SceneImage>()
+    var curY = offsetY
+    for (row in rows) {
+        val scaledRowH = row.height * globalScale
+        val scaledGap = gap * globalScale
+        val rowWidth = row.items.sumOf { it.aspect.toDouble() * row.height }.toFloat() * globalScale + (row.items.size - 1) * scaledGap
+        var curX = offsetX - rowWidth / 2f
+        for (item in row.items) {
+            val img = sorted[item.imageIndex]
+            val baseFp = baseFootprints[item.imageIndex]
+            // Target AABB dimensions for this cell.
+            val newAabbW = item.aspect * row.height * globalScale
+            val newAabbH = row.height * globalScale
+            // Back-solve the scene-space `scale` from the
+            // target AABB height using the BASE footprint
+            // (scale=1.0).  aabbH = scale·baseHeight, so
+            // scale = aabbH / baseHeight. Using [footprints]
+            // (which includes the old scale) would produce
+            // `newScale / oldScale` instead of the absolute
+            // scale — the image would be too small if it was
+            // previously scaled up, or too large if scaled
+            // down.
+            val scale = if (baseFp.height > 0f) newAabbH / baseFp.height else 1f
+            val center = Offset(curX + newAabbW / 2f, curY + newAabbH / 2f)
+            result.add(img.copy(center = center, scale = scale))
+            curX += newAabbW + scaledGap
+        }
+        curY += scaledRowH + scaledGap
+    }
+    return result
+}
+
+/** Controller variant keeps the Kotlin group resolver's policies and dispatches row packing. */
+internal fun layoutSelectedGroupMembers(state: PockRefUiState, geometry: CoreGeometry): List<SceneImage>? {
+    val editingGroup = state.groups.firstOrNull { it.id == state.editingGroupId }
+    val group = editingGroup ?: state.selectedGroups.singleOrNull()?.takeIf { candidate ->
+        state.selectedImageIds.all { it in candidate.imageIds }
+    } ?: return null
+    if (state.globalImageLock || state.lockCanvasFrozen || group.positionLocked) return state.images
+    val memberIds = group.imageIds.toSet()
+    val selectedMembers = state.selectedImageIds.intersect(memberIds)
+    val targetIds = if (editingGroup != null && selectedMembers.size >= 2) selectedMembers else memberIds
+    val members = state.images.filter { it.id in targetIds }.sortedBy { it.zIndex }
+    if (members.size < 2 || members.any { it.locked }) return state.images
+    val width = state.canvasViewportSize.width
+    val height = state.canvasViewportSize.height
+    if (!width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f) return state.images
+    val footprints = members.map(::imageRotatedFootprint)
+    val area = footprints.sumOf { (it.width * it.height).toDouble() }.toFloat()
+    val rowWidth = maxOf(sqrt(area * width / height), footprints.maxOf { it.width })
+    val left = members.indices.minOf { members[it].center.x - footprints[it].width / 2f }
+    val right = members.indices.maxOf { members[it].center.x + footprints[it].width / 2f }
+    val top = members.indices.minOf { members[it].center.y - footprints[it].height / 2f }
+    val bottom = members.indices.maxOf { members[it].center.y + footprints[it].height / 2f }
+    val center = Offset((left + right) / 2f, (top + bottom) / 2f)
+    val packed = geometry.rowPack(members, rowWidth, 2f) {
+        layoutGroupMembersForDrag(members, rowWidth, gap = 2f)
+    }
+    val replacements = packed.associate { it.id to it.copy(center = it.center + center) }
+    return state.images.map { replacements[it.id] ?: it }
+}
+
 class PockRefViewModelBatch(private val mainVm: PockRefViewModel) {
+    private val coreGeometry by lazy {
+        CoreGeometry(mainVm.coreCoordinator.runtime.mode, mainVm::recordCoreDiagnostic)
+    }
+
 
     /**
      * Lay out only the images from the current import batch. Existing canvas
@@ -293,11 +616,10 @@ class PockRefViewModelBatch(private val mainVm: PockRefViewModel) {
         val state = mainVm._uiState.value
         val imported = state.images.filter { it.id in importedIds }.sortedBy { it.zIndex }
         if (imported.isEmpty()) return
-        val laidOut = alignEdgeAndPackWithoutOverlap(
-            selected = imported,
-            mode = AlignMode.ALIGN_TOP,
-            gap = state.sceneDefaultSpacing.width.coerceAtLeast(2f),
-        )
+        val importGap = state.sceneDefaultSpacing.width.coerceAtLeast(2f)
+        val laidOut = coreGeometry.align(imported, AlignMode.ALIGN_TOP, importGap) {
+            alignEdgeAndPackWithoutOverlap(imported, AlignMode.ALIGN_TOP, importGap)
+        }
         val existing = state.images.filter { it.id !in importedIds }
         val existingBounds = imagesBounds(existing)
         val importedBounds = imagesBounds(laidOut)
@@ -452,137 +774,8 @@ class PockRefViewModelBatch(private val mainVm: PockRefViewModel) {
         val selected = stateBefore.images.filter { it.id in selectedIds }
         mainVm.mutateScene {
             val gap = 15f
-            val aligned = when (mode) {
-                AlignMode.ALIGN_WIDTH -> {
-                    // V12: align by rotated-AABB width, not by
-                    // the unrotated `displaySize.width * scale`.
-                    // A 100×50 image rotated 45° has AABB width
-                    // 106, not 100 — the old code would have
-                    // packed it on a 100-wide cell, with its
-                    // corner poking out into the neighbor's
-                    // space.
-                    val minWidth = selected.minOf { imageRotatedFootprint(it).width }
-                    val startY = selected.minOf { img ->
-                        val fp = imageRotatedFootprint(img)
-                        img.center.y - fp.height / 2f
-                    }
-                    var curX = selected.minOf { img ->
-                        val fp = imageRotatedFootprint(img)
-                        img.center.x - fp.width / 2f
-                    }
-                    selected.map { img ->
-                        val fp = imageRotatedFootprint(img)
-                        // Solve for `scale` so the new AABB
-                        // width equals `minWidth`. Using the
-                        // width axis is symmetric with the
-                        // height variant below.
-                        val newScale = if (fp.width > 0f) (img.scale * minWidth / fp.width) else img.scale
-                        val newFp = imageRotatedFootprint(img.copy(scale = newScale))
-                        val result = img.copy(
-                            scale = newScale,
-                            center = Offset(curX + minWidth / 2f, startY + newFp.height / 2f),
-                        )
-                        curX += minWidth + gap
-                        result
-                    }
-                }
-                AlignMode.ALIGN_HEIGHT -> {
-                    // V12: same as ALIGN_WIDTH but on the
-                    // height axis.
-                    val minHeight = selected.minOf { imageRotatedFootprint(it).height }
-                    val startX = selected.minOf { img ->
-                        val fp = imageRotatedFootprint(img)
-                        img.center.x - fp.width / 2f
-                    }
-                    var curY = selected.minOf { img ->
-                        val fp = imageRotatedFootprint(img)
-                        img.center.y - fp.height / 2f
-                    }
-                    selected.map { img ->
-                        val fp = imageRotatedFootprint(img)
-                        val newScale = if (fp.height > 0f) (img.scale * minHeight / fp.height) else img.scale
-                        val newFp = imageRotatedFootprint(img.copy(scale = newScale))
-                        val result = img.copy(
-                            scale = newScale,
-                            center = Offset(startX + newFp.width / 2f, curY + minHeight / 2f),
-                        )
-                        curY += minHeight + gap
-                        result
-                    }
-                }
-                AlignMode.ALIGN_MAX -> {
-                    // V12: align by max AABB-side length.
-                    val maxDim = selected.maxOf {
-                        val fp = imageRotatedFootprint(it)
-                        maxOf(fp.width, fp.height)
-                    }
-                    val startX = selected.minOf { img ->
-                        val fp = imageRotatedFootprint(img)
-                        img.center.x - fp.width / 2f
-                    }
-                    var curY = selected.minOf { img ->
-                        val fp = imageRotatedFootprint(img)
-                        img.center.y - fp.height / 2f
-                    }
-                    selected.map { img ->
-                        val fp = imageRotatedFootprint(img)
-                        val currentMax = maxOf(fp.width, fp.height)
-                        val newScale = img.scale * (maxDim / currentMax)
-                        val newFp = imageRotatedFootprint(img.copy(scale = newScale))
-                        val result = img.copy(
-                            scale = newScale.coerceIn(0.2f, 5f),
-                            center = Offset(startX + newFp.width / 2f, curY + newFp.height / 2f),
-                        )
-                        curY += newFp.height + gap
-                        result
-                    }
-                }
-                AlignMode.ALIGN_MIN -> {
-                    // V12: align by min AABB-side length.
-                    val minDim = selected.minOf {
-                        val fp = imageRotatedFootprint(it)
-                        maxOf(fp.width, fp.height)
-                    }
-                    val startX = selected.minOf { img ->
-                        val fp = imageRotatedFootprint(img)
-                        img.center.x - fp.width / 2f
-                    }
-                    var curY = selected.minOf { img ->
-                        val fp = imageRotatedFootprint(img)
-                        img.center.y - fp.height / 2f
-                    }
-                    selected.map { img ->
-                        val fp = imageRotatedFootprint(img)
-                        val currentMax = maxOf(fp.width, fp.height)
-                        val newScale = img.scale * (minDim / currentMax)
-                        val newFp = imageRotatedFootprint(img.copy(scale = newScale))
-                        val result = img.copy(
-                            scale = newScale.coerceIn(0.2f, 5f),
-                            center = Offset(startX + newFp.width / 2f, curY + newFp.height / 2f),
-                        )
-                        curY += newFp.height + gap
-                        result
-                    }
-                }
-                // V12+: position-alignment modes. Each one
-                // snaps the requested visual edge to the
-                // reference edge, then packs along the other
-                // axis in the selected images' current order.
-                // Keeping the old "same edge" behavior alone
-                // could stack unlike-sized images on top of
-                // each other; packing keeps the action useful
-                // as a layout command instead of a collision
-                // command.
-                //
-                // Edges are read from the rotated AABB so
-                // the alignment line respects the actual
-                // visual edge (including corners sticking
-                // out due to rotation), not the unrotated
-                // rectangle.
-                AlignMode.ALIGN_LEFT,
-                AlignMode.ALIGN_RIGHT,
-                AlignMode.ALIGN_TOP,
-                AlignMode.ALIGN_BOTTOM -> alignEdgeAndPackWithoutOverlap(selected, mode, gap)
+            val aligned = coreGeometry.align(selected, mode, gap) {
+                alignImagesForBatch(selected, mode, gap)
             }
             val alignedMap = aligned.associateBy { it.id }
             copy(
@@ -837,7 +1030,7 @@ class PockRefViewModelBatch(private val mainVm: PockRefViewModel) {
 
         // A single selected group (or its editor) means arrange its contents,
         // not resize the unchanged group as one giant image.
-        layoutSelectedGroupMembers(currentState)?.let { laidOut ->
+        layoutSelectedGroupMembers(currentState, coreGeometry)?.let { laidOut ->
             if (laidOut != allImages) {
                 mainVm.mutateScene { copy(images = laidOut) }
                 fitToScreen()
@@ -862,177 +1055,10 @@ class PockRefViewModelBatch(private val mainVm: PockRefViewModel) {
             allImages
         }
         if (images.isEmpty()) return
-        // Grid gap + canvas edge padding, in SCENE / WORLD units.
-        // Picked at 24f so the breathing room is visible at the
-        // default ~1.0 canvasScale; on a 2000px wide scene that's
-        // ~1.2% of the viewport, which feels right next to a
-        // snap threshold of 15px screen (== 15 / canvasScale
-        // world units, so at scale=1.0 the snap engages when the
-        // dragged image is within 15 world-units of a target edge
-        // — about 0.6× the grid gap, so an image can comfortably
-        // drop between two auto-laid images without immediately
-        // snapping onto the neighbor).
-        // V3: the user wanted a TIGHTER grid. V2 was
-        // 24f for both which felt "too much air" between
-        // images. 2f is "almost touching" — the user can
-        // still see the seam between two images but the
-        // packing looks dense. If we go to 0f the images
-        // literally share edges and the auto-layout
-        // doesn't visually separate them.
-        val edgePadding = 2f
-        val gap = 2f
-        val availW = vpW - edgePadding * 2f
-        val availH = vpH - edgePadding * 2f
-        val sorted = images.sortedBy { it.zIndex }
-        val n = sorted.size
-
-        if (n == 1) {
-            val img = sorted[0]
-            // Scale off the base rotated AABB (scale=1.0) so the
-            // result is an absolute scale, not relative to the
-            // image's current scale.
-            val baseFp = imageBaseFootprint(img)
-            val scaleX = if (baseFp.width > 0f) availW / baseFp.width else 1f
-            val scaleY = if (baseFp.height > 0f) availH / baseFp.height else 1f
-            val scale = min(scaleX, scaleY)
-            // When in selection mode, offset the single image below
-            // non-selected images to avoid overlap.
-            val singleOffset = if (isSelectionMode && selectedIds.size >= 2) {
-                val nonSelected = allImages.filter { it.id !in selectedIds }
-                val existingBounds = imagesBounds(nonSelected)
-                val newFp = imageBaseFootprint(img)
-                val newHalfH = newFp.height * scale / 2f
-                if (existingBounds != null) {
-                    Offset(0f, existingBounds.bottom + gap + newHalfH)
-                } else {
-                    Offset.Zero
-                }
-            } else {
-                Offset.Zero
-            }
-            mainVm.mutateScene {
-                copy(
-                    images = images.map {
-                        if (it.id != img.id) it
-                        else it.copy(center = singleOffset, scale = scale)
-                    },
-                )
-            }
-            fitToScreen()
-            return
-        }
-
-        // V12: use each image's rotated AABB (not its unrotated
-        // rectangle) as the layout "footprint" — same call as
-        // [fitToScreen] so the two flows agree on what an image
-        // visually occupies. A 100×50 image at 45° has a 106×106
-        // footprint; a 100×50 image at 0° has 100×50. The
-        // algorithm packs rotated images by their AABB so their
-        // corners never overlap a neighbor's AABB (which would
-        // mean a visible collision in screen space).
-        val footprints = sorted.map { imageRotatedFootprint(it) }
-        // Base footprints at scale=1.0, used to back-solve the
-        // target scale from the desired AABB height. [footprints]
-        // includes each image's current [SceneImage.scale]; dividing
-        // the target AABB by that would yield `newScale / oldScale`,
-        // not the absolute scale the image needs.
-        val baseFootprints = sorted.map { imageBaseFootprint(it) }
-        // Aspect ratio of the AABB, not the unrotated rect.
-        val aspects = footprints.map { fp ->
-            if (fp.height > 0f) fp.width / fp.height else 1f
-        }
-        val totalAspect = aspects.sum()
-
-        val targetRowHeight = if (totalAspect > 0f) {
-            sqrt(availH * availW / totalAspect).coerceIn(availH / n, availH * 0.8f)
-        } else {
-            availH / ceil(sqrt(n.toFloat()))
-        }
-
-        data class RowItem(val imageIndex: Int, val aspect: Float)
-        data class Row(val items: List<RowItem>, val height: Float)
-
-        val rows = mutableListOf<Row>()
-        var idx = 0
-        while (idx < n) {
-            val rowItems = mutableListOf<RowItem>()
-            var totalRowAspect = 0f
-            while (idx < n) {
-                val aspect = aspects[idx]
-                val potentialTotalAspect = totalRowAspect + aspect
-                val potentialWidth = potentialTotalAspect * targetRowHeight + rowItems.size * gap
-                if (rowItems.isNotEmpty() && potentialWidth > availW) {
-                    break
-                }
-                rowItems.add(RowItem(idx, aspect))
-                totalRowAspect += aspect
-                idx++
-            }
-            val rowHeight: Float = when {
-                idx >= n -> targetRowHeight
-                rowItems.size == 1 -> min(targetRowHeight, availW / rowItems[0].aspect)
-                else -> {
-                    val justified = (availW - (rowItems.size - 1) * gap) / totalRowAspect
-                    justified.coerceAtMost(availH * 0.8f)
-                }
-            }
-            rows.add(Row(rowItems, rowHeight))
-        }
-
-        val totalGridH = rows.sumOf { it.height.toDouble() }.toFloat() + (rows.size - 1) * gap
-        val globalScale = if (totalGridH > availH) availH / totalGridH else 1f
-
-        // When laying out only selected images (multi-select mode),
-        // offset the grid so it doesn't overlap with non-selected
-        // images. Compute the AABB of non-selected images and place
-        // the grid below them with a gap.
-        val offsetX: Float
-        val offsetY: Float
-        if (isSelectionMode && selectedIds.size >= 2) {
-            val nonSelected = allImages.filter { it.id !in selectedIds }
-            val existingBounds = imagesBounds(nonSelected)
-            if (existingBounds != null) {
-                // Place the grid below the existing images' AABB.
-                val scaledGridH = totalGridH * globalScale
-                offsetY = existingBounds.bottom + gap + scaledGridH / 2f
-                offsetX = 0f
-            } else {
-                offsetX = 0f
-                offsetY = -totalGridH * globalScale / 2f
-            }
-        } else {
-            offsetX = 0f
-            offsetY = -totalGridH * globalScale / 2f
-        }
-
-        val result = mutableListOf<com.pockref.app.model.SceneImage>()
-        var curY = offsetY
-        for (row in rows) {
-            val scaledRowH = row.height * globalScale
-            val scaledGap = gap * globalScale
-            val rowWidth = row.items.sumOf { it.aspect.toDouble() * row.height }.toFloat() * globalScale + (row.items.size - 1) * scaledGap
-            var curX = offsetX - rowWidth / 2f
-            for (item in row.items) {
-                val img = sorted[item.imageIndex]
-                val baseFp = baseFootprints[item.imageIndex]
-                // Target AABB dimensions for this cell.
-                val newAabbW = item.aspect * row.height * globalScale
-                val newAabbH = row.height * globalScale
-                // Back-solve the scene-space `scale` from the
-                // target AABB height using the BASE footprint
-                // (scale=1.0).  aabbH = scale·baseHeight, so
-                // scale = aabbH / baseHeight. Using [footprints]
-                // (which includes the old scale) would produce
-                // `newScale / oldScale` instead of the absolute
-                // scale — the image would be too small if it was
-                // previously scaled up, or too large if scaled
-                // down.
-                val scale = if (baseFp.height > 0f) newAabbH / baseFp.height else 1f
-                val center = Offset(curX + newAabbW / 2f, curY + newAabbH / 2f)
-                result.add(img.copy(center = center, scale = scale))
-                curX += newAabbW + scaledGap
-            }
-            curY += scaledRowH + scaledGap
+        val selectionOnly = isSelectionMode && selectedIds.size >= 2
+        val existingBottom = if (selectionOnly) imagesBounds(allImages.filter { it.id !in selectedIds })?.bottom else null
+        val result = coreGeometry.autoLayout(images, vpW, vpH, existingBottom) {
+            layoutImagesInViewport(images, vpW, vpH, existingBottom)
         }
         val laidOutMap = result.associateBy { it.id }
         mainVm.mutateScene {
@@ -1105,25 +1131,33 @@ class PockRefViewModelBatch(private val mainVm: PockRefViewModel) {
         val edgePadding = 2f
         val availableWidth = (state.canvasViewportSize.width - edgePadding * 2f).coerceAtLeast(1f)
         val availableHeight = (state.canvasViewportSize.height - edgePadding * 2f).coerceAtLeast(1f)
-        val columns = ceil(sqrt(units.size.toFloat())).toInt().coerceAtLeast(1)
-        val rows = ceil(units.size.toFloat() / columns).toInt().coerceAtLeast(1)
-        val cellWidth = ((availableWidth - gap * (columns - 1)) / columns).coerceAtLeast(1f)
-        val cellHeight = ((availableHeight - gap * (rows - 1)) / rows).coerceAtLeast(1f)
-        val originX = -(columns * cellWidth + (columns - 1) * gap) / 2f
-        val originY = -(rows * cellHeight + (rows - 1) * gap) / 2f
+        val placements = coreGeometry.layoutUnits(units.map {
+            Rect(it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom)
+        }, state.canvasViewportSize.width, state.canvasViewportSize.height, gap, edgePadding) {
+            val columns = ceil(sqrt(units.size.toFloat())).toInt().coerceAtLeast(1)
+            val rows = ceil(units.size.toFloat() / columns).toInt().coerceAtLeast(1)
+            val cellWidth = ((availableWidth - gap * (columns - 1)) / columns).coerceAtLeast(1f)
+            val cellHeight = ((availableHeight - gap * (rows - 1)) / rows).coerceAtLeast(1f)
+            val originX = -(columns * cellWidth + (columns - 1) * gap) / 2f
+            val originY = -(rows * cellHeight + (rows - 1) * gap) / 2f
+            units.mapIndexed { index, unit ->
+                val col = index % columns
+                val row = index / columns
+                CoreGeometry.Placement(
+                    center = Offset(
+                        originX + col * (cellWidth + gap) + cellWidth / 2f,
+                        originY + row * (cellHeight + gap) + cellHeight / 2f,
+                    ),
+                    scaleFactor = min(cellWidth / unit.bounds.width().coerceAtLeast(1f),
+                        cellHeight / unit.bounds.height().coerceAtLeast(1f)),
+                )
+            }
+        }
         val replacements = mutableMapOf<String, SceneImage>()
 
         units.forEachIndexed { index, unit ->
-            val col = index % columns
-            val row = index / columns
-            val targetCenter = Offset(
-                originX + col * (cellWidth + gap) + cellWidth / 2f,
-                originY + row * (cellHeight + gap) + cellHeight / 2f,
-            )
-            val factor = min(
-                cellWidth / unit.bounds.width().coerceAtLeast(1f),
-                cellHeight / unit.bounds.height().coerceAtLeast(1f),
-            )
+            val targetCenter = placements[index].center
+            val factor = placements[index].scaleFactor
             val originalCenter = Offset(unit.bounds.centerX(), unit.bounds.centerY())
             unit.members.forEach { image ->
                 val relative = image.center - originalCenter

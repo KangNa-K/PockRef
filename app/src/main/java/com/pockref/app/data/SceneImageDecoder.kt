@@ -9,46 +9,21 @@ import android.os.Build
 import android.util.Log
 import androidx.core.graphics.scale
 import com.pockref.app.model.SceneImage
-import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
-import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.WeakHashMap
 
 /**
- * One-stop image decoder for the scene canvas.
- *
- * Replaces the previous three-path mess:
- *  - PurFileParser.decodeImageBitmap (temp-file dance for large images)
- *  - PurFileParser.decodeSampledBitmap (in-memory for small images)
- *  - PureRefApp's inline BitmapFactory.decodeByteArray (for imageBytes)
- *
- * Key design decisions:
- * 1. **BitmapRegionDecoder for offset-based images** — decodes directly from
- *    the RandomAccessFile via InputStream, no temp file. Falls back to the
- *    old copy-to-temp path only on API < 24 (where BitmapRegionDecoder
- *    doesn't support the stream format) or on decoder creation failure.
- * 2. **Hardware bitmaps for thumbnails** — ARGB_8888 thumbnails waste 4 bytes/pixel
- *    for something that's drawn once and rarely needs pixel access. HARDWARE
- *    bitmaps live in GPU memory and are nearly free to draw. Full-res stays
- *    ARGB_8888 for color-adjust / export paths.
- * 3. **Disk cache for bounded decode levels** — WebP files under app cacheDir.
- *    The 128px through 4096px ladder levels survive a scene reopen; the
- *    unbounded original level deliberately remains memory-only.
- * 4. **Mipmap-style decode ladder** — instead of two fixed decode levels
- *    (THUMBNAIL=256, FULL≤2048), decode at the size the viewport actually
- *    needs. Zoomed-out views get 128px; zoomed-in views get up to 4096px.
- *    Re-decode on zoom change (the old code already re-decoded, but at
- *    the same two fixed sizes regardless of actual display size).
- * 5. **No more temp files** — BitmapRegionDecoder + InputStream eliminates
- *    the seek→copyTo→decodeFile→delete cycle entirely.
+ * Canvas LOD decoding and bounded original-pixel region decoding.
+ * Encoded file ranges are opened independently for every decode pass.
+ * Bounded LODs use a disk cache keyed by their encoded source identity.
  */
 class SceneImageDecoder(
     private var cacheDir: File?,
 ) {
+    var coreDecodeLevelPlanner: ((Int, Int, () -> Int) -> Int)? = null
 
     /**
      * Set or update the cache directory. Called by PurSceneCodec.initCacheDir()
@@ -91,7 +66,7 @@ class SceneImageDecoder(
         // the existing v1 cache entries invisible (different key) and
         // [DiskThumbnailCache.init] cleans the orphaned files on first
         // construction of the new cache.
-        private const val DISK_CACHE_VERSION = 3
+        private const val DISK_CACHE_VERSION = 4
         private const val DISK_CACHE_DIR = "image_decode_cache"
         private const val DISK_CACHE_MAX_BYTES = 64L * 1024 * 1024 // 64MB
         private const val ORIGINAL_SAMPLE_TILE_EDGE = 256
@@ -100,68 +75,34 @@ class SceneImageDecoder(
 
     // ── File reference management ──────────────────────────────────
 
-    // The RandomAccessFile for the currently-open .pur scene.
-    // Set by [setSourceFile] after parseFromFile succeeds.
-    @Volatile
-    private var sourceRaf: RandomAccessFile? = null
+    // Only old offset-only callers need a current-scene fallback. Published
+    // scenes carry their own source path and never depend on this binding.
     @Volatile
     private var sourceFile: File? = null
-
-    // Source fingerprint for disk-cache keying. This is the .pur file's
-    // length + lastModified at the time it was opened. It's not
-    // cryptographic, but it's cheap and sufficient for cache invalidation
-    // (if the file changes, the fingerprint changes).
-    @Volatile
-    private var sourceFingerprint: String = ""
-    @Volatile
-    private var tileSourceKey: String? = null
-    @Volatile
-    private var tileSourceBytes: ByteArray? = null
+    private val legacySources = WeakHashMap<SceneImage, File>()
 
     /**
-     * Call after successfully parsing a .pur file. Keeps the RAF open
-     * for lazy decoding via imageByteOffset/imageByteLength.
+     * Call after successfully parsing a .pur file for offset-only callers.
      */
     fun setSourceFile(file: File) {
-        // Close previous source if any
         release()
-        sourceRaf = RandomAccessFile(file, "r")
-        sourceFile = file
-        sourceFingerprint = "${file.absolutePath}_${file.length()}_${file.lastModified()}_v$DISK_CACHE_VERSION"
+        sourceFile = file.absoluteFile
     }
 
     /**
-     * Release the source RAF. Call when closing the scene.
+     * Clear the fallback scene binding and decoded resources.
      */
     fun release() {
-        sourceRaf?.close()
-        sourceRaf = null
         sourceFile = null
-        sourceFingerprint = ""
-        tileSourceKey = null
-        tileSourceBytes = null
-        regionDecoders.clear()
         synchronized(originalSampleTiles) {
             originalSampleTiles.values.forEach { it.recycle() }
             originalSampleTiles.clear()
         }
     }
 
-    // ── BitmapRegionDecoder pool ───────────────────────────────────
-
-    // BitmapRegionDecoder is expensive to create (reads the entire file
-    // header) but cheap to reuse. Pool them by (imageByteOffset, imageByteLength)
-    // so repeated viewport-probe decodes for the same image hit the cached
-    // decoder instead of re-parsing the file header each time.
-    private val regionDecoders = ConcurrentHashMap<DecoderKey, BitmapRegionDecoder>()
-
-    private data class DecoderKey(val offset: Int, val length: Int)
-
     private data class OriginalSampleTileKey(
         val imageId: String,
-        val sourceIdentity: Int,
-        val offset: Int,
-        val length: Int,
+        val sourceIdentity: String,
         val column: Int,
         val row: Int,
     )
@@ -172,41 +113,22 @@ class SceneImageDecoder(
         true,
     )
 
-    // `image` stays in the signature so re-enabling the pool only touches the body.
-    @Suppress("UNUSED_PARAMETER")
-    private fun getOrCreateRegionDecoder(image: SceneImage): BitmapRegionDecoder? {
-        // V_NOW: disabled. BitmapRegionDecoder created from
-        // RandomAccessFileRegionInputStream has multiple failure
-        // modes on Samsung devices: it can return null (which the
-        // ?: fallback handles), it can return a valid-sized bitmap
-        // with all pixels initialized to 0 (rendered as a uniform
-        // gray rectangle because 0x00000000 ARGB on the dark canvas
-        // background shows as a mid-gray), and it can throw on
-        // certain image variants. The seek+read+decodeByteArray
-        // fallback path is reliable on every device we've tested,
-        // so skip BitmapRegionDecoder entirely here and let the
-        // caller's `?: decodeFromOffsetFallback(...)` chain do the
-        // real work.
-        return null
-    }
-
-    private fun createRegionDecoder(image: SceneImage): BitmapRegionDecoder? {
-        val raf = sourceRaf ?: return null
+    private fun decodeWithRegionDecoder(
+        image: SceneImage,
+        decode: (BitmapRegionDecoder) -> Bitmap?,
+    ): Bitmap? {
         return try {
-            val stream = RandomAccessFileRegionInputStream(
-                raf, image.imageByteOffset.toLong(), image.imageByteLength.toLong()
-            )
-            // Always use the two-arg overload with isShareable=false.
-            // The single-arg overload (API 31+) defaults isShareable=true,
-            // which requires mark()/reset() on the stream — our
-            // RandomAccessFileRegionInputStream doesn't support that and
-            // BitmapRegionDecoder silently fails at runtime.
-            @Suppress("DEPRECATION")
-            BitmapRegionDecoder.newInstance(stream, false)
+            ImageSourceReader.open(bindSource(image))?.buffered()?.use { stream ->
+                @Suppress("DEPRECATION")
+                val decoder = BitmapRegionDecoder.newInstance(stream, false) ?: return@use null
+                try {
+                    decode(decoder)
+                } finally {
+                    decoder.recycle()
+                }
+            }
         } catch (e: Exception) {
-            // Some image formats (rare WebP variants, truncated files) are not
-            // supported by BitmapRegionDecoder. Fall back to the old decode path.
-            Log.d(TAG, "BitmapRegionDecoder unsupported for ${image.name}, will use fallback", e)
+            Log.w(TAG, "Region decode failed for ${image.name}", e)
             null
         }
     }
@@ -225,18 +147,35 @@ class SceneImageDecoder(
      * that need the full uncompressed bytes, not a decoded Bitmap.
      */
     fun readImageBytes(offset: Int, length: Int): ByteArray? {
-        val raf = sourceRaf ?: return null
+        val file = sourceFile ?: return null
         return try {
-            synchronized(raf) {
-                raf.seek(offset.toLong())
-                val bytes = ByteArray(length)
-                raf.readFully(bytes)
-                bytes
-            }
+            ImageSourceReader.read(file, offset.toLong(), length.toLong())
         } catch (e: Exception) {
             Log.w(TAG, "Failed to read image bytes at offset=$offset length=$length", e)
             null
         }
+    }
+
+    fun readImageBytes(image: SceneImage): ByteArray? = try {
+        ImageSourceReader.read(bindSource(image))
+    } catch (error: Exception) {
+        Log.w(TAG, "Failed to read image source for ${image.name}", error)
+        null
+    }
+
+    fun openImageInputStream(image: SceneImage): InputStream? = try {
+        ImageSourceReader.open(bindSource(image))
+    } catch (error: Exception) {
+        Log.w(TAG, "Failed to open image source for ${image.name}", error)
+        null
+    }
+
+    private fun bindSource(image: SceneImage): SceneImage {
+        if (image.sourcePath != null || image.imageBytes.isNotEmpty()) return image
+        val boundFile = synchronized(legacySources) {
+            legacySources[image] ?: sourceFile?.also { legacySources[image] = it }
+        }
+        return ImageSourceReader.bind(image, boundFile)
     }
 
     // ── Public decode API ──────────────────────────────────────────
@@ -267,6 +206,8 @@ class SceneImageDecoder(
         displayHeight: Int,
         maxLevel: Int = DECODE_LADDER.lastIndex,
     ): DecodeResult? {
+        val source = bindSource(image)
+        val identity = sourceIdentity(source) ?: return null
         val targetSide = maxOf(displayWidth, displayHeight, 1)
         val level = pickDecodeLevel(targetSide, maxLevel)
 
@@ -282,31 +223,31 @@ class SceneImageDecoder(
         // with no UI indication. Skipping the disk cache for these
         // decodes means we lose cross-session thumbnail reuse, but the
         // in-memory decode itself still works.
-        if (image.imageBytes.isEmpty() && ImageDiskCachePolicy.shouldCache(level) && cacheDir != null) {
-            val diskKey = diskCacheKey(image, level)
+        if (source.sourcePath != null && ImageDiskCachePolicy.shouldCache(level) && cacheDir != null) {
+            val diskKey = diskCacheKey(identity, level)
             diskCache.get(diskKey)?.let { cached ->
                 return DecodeResult(cached, level, fromDiskCache = true)
             }
         }
 
         // 2. Decode
-        val bitmap = if (image.imageBytes.isNotEmpty()) {
-            decodeFromBytes(image, level, targetSide)
-        } else if (image.imageByteOffset >= 0 && image.imageByteLength > 0) {
-            decodeFromOffset(image, level, targetSide)
+        val bitmap = if (source.sourcePath != null) {
+            decodeFromFile(source, level, targetSide)
+        } else if (source.imageBytes.isNotEmpty()) {
+            decodeFromBytes(source, level, targetSide)
         } else {
             Log.w(TAG, "No data source for ${image.name}")
             return null
         }
 
         if (bitmap == null) {
-            Log.w(TAG, "decode: bitmap is null for ${image.name} offset=${image.imageByteOffset} len=${image.imageByteLength} raf=${sourceRaf != null}")
+            Log.w(TAG, "decode: bitmap is null for ${image.name}, source=$identity")
             return null
         }
 
         // 3. Write to disk cache (bounded ladder levels only) — same guard
-        if (image.imageBytes.isEmpty() && ImageDiskCachePolicy.shouldCache(level) && cacheDir != null) {
-            val diskKey = diskCacheKey(image, level)
+        if (source.sourcePath != null && ImageDiskCachePolicy.shouldCache(level) && cacheDir != null) {
+            val diskKey = diskCacheKey(identity, level)
             diskCache.put(diskKey, bitmap)
         }
 
@@ -318,23 +259,25 @@ class SceneImageDecoder(
      * we want every image visible ASAP, even at low quality.
      */
     fun decodeThumbnail(image: SceneImage): DecodeResult? {
+        val source = bindSource(image)
+        val identity = sourceIdentity(source) ?: return null
         // V_NOW: same cacheDir guard as [decode]. Skipping the disk
         // cache is acceptable here — the in-memory decode at level 1
         // (256px) is the common case for the initial canvas fill, and
         // the disk cache is purely a "second open is instant"
         // optimization.
-        if (image.imageBytes.isEmpty() && cacheDir != null) {
-            val diskKey = diskCacheKey(image, 1) // level 1 = 256px
+        if (source.sourcePath != null && cacheDir != null) {
+            val diskKey = diskCacheKey(identity, 1) // level 1 = 256px
             diskCache.get(diskKey)?.let { cached ->
                 return DecodeResult(cached, 1, fromDiskCache = true)
             }
             // Level 0 (128px) disk cache as fallback
-            val diskKey0 = diskCacheKey(image, 0)
+            val diskKey0 = diskCacheKey(identity, 0)
             diskCache.get(diskKey0)?.let { cached ->
                 return DecodeResult(cached, 0, fromDiskCache = true)
             }
         }
-        return decode(image, 256, 256, maxLevel = 1)
+        return decode(source, 256, 256, maxLevel = 1)
     }
 
     /**
@@ -354,17 +297,7 @@ class SceneImageDecoder(
         ) {
             return null
         }
-        val bytes = tileSourceBytesFor(image) ?: return null
-
-        val decoder = try {
-            @Suppress("DEPRECATION")
-            BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
-        } catch (e: Exception) {
-            Log.w(TAG, "Tile decoder creation failed for ${image.name}", e)
-            return null
-        }
-
-        return try {
+        return decodeWithRegionDecoder(image) { decoder ->
             val pad = sourcePad.coerceAtLeast(0)
             val sourceRight = request.sourceLeft + request.sourceWidth
             val sourceBottom = request.sourceTop + request.sourceHeight
@@ -385,11 +318,6 @@ class SceneImageDecoder(
                     },
                 )
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Tile decode failed for ${image.name}", e)
-            null
-        } finally {
-            decoder.recycle()
         }
     }
 
@@ -402,16 +330,11 @@ class SceneImageDecoder(
 
         val column = sourceX / ORIGINAL_SAMPLE_TILE_EDGE
         val row = sourceY / ORIGINAL_SAMPLE_TILE_EDGE
-        val sourceIdentity = if (image.imageBytes.isNotEmpty()) {
-            System.identityHashCode(image.imageBytes)
-        } else {
-            sourceFingerprint.hashCode()
-        }
+        val source = bindSource(image)
+        val sourceIdentity = sourceIdentity(source) ?: return null
         val key = OriginalSampleTileKey(
             imageId = image.id,
             sourceIdentity = sourceIdentity,
-            offset = image.imageByteOffset,
-            length = image.imageByteLength,
             column = column,
             row = row,
         )
@@ -423,7 +346,7 @@ class SceneImageDecoder(
             if (cached != null) originalSampleTiles.remove(key)
         }
 
-        val tile = decodeOriginalSampleTile(image, column, row) ?: return null
+        val tile = decodeOriginalSampleTile(source, column, row) ?: return null
         synchronized(originalSampleTiles) {
             val existing = originalSampleTiles[key]
             if (existing != null && !existing.isRecycled) {
@@ -441,17 +364,9 @@ class SceneImageDecoder(
     }
 
     private fun decodeOriginalSampleTile(image: SceneImage, column: Int, row: Int): Bitmap? {
-        val bytes = tileSourceBytesFor(image) ?: return null
         val left = column * ORIGINAL_SAMPLE_TILE_EDGE
         val top = row * ORIGINAL_SAMPLE_TILE_EDGE
-        val decoder = try {
-            @Suppress("DEPRECATION")
-            BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
-        } catch (error: Exception) {
-            Log.w(TAG, "Original pixel sampler cannot decode ${image.name}", error)
-            return null
-        }
-        return try {
+        return decodeWithRegionDecoder(image) { decoder ->
             if (left >= decoder.width || top >= decoder.height ||
                 decoder.width != image.intrinsicWidth || decoder.height != image.intrinsicHeight
             ) {
@@ -470,26 +385,6 @@ class SceneImageDecoder(
                     },
                 )
             }
-        } catch (error: Exception) {
-            Log.w(TAG, "Original pixel tile decode failed for ${image.name}", error)
-            null
-        } finally {
-            decoder.recycle()
-        }
-    }
-
-    private fun tileSourceBytesFor(image: SceneImage): ByteArray? {
-        if (image.imageBytes.isNotEmpty()) return image.imageBytes
-        if (image.imageByteOffset < 0 || image.imageByteLength <= 0) return null
-
-        val key = "${sourceFingerprint}_${image.id}_${image.imageByteOffset}_${image.imageByteLength}"
-        tileSourceBytes?.takeIf { tileSourceKey == key }?.let { return it }
-        return synchronized(this) {
-            tileSourceBytes?.takeIf { tileSourceKey == key }
-                ?: readImageBytes(image.imageByteOffset, image.imageByteLength)?.also { bytes ->
-                    tileSourceKey = key
-                    tileSourceBytes = bytes
-                }
         }
     }
 
@@ -500,149 +395,64 @@ class SceneImageDecoder(
         return decodeSampledBitmap(image.imageBytes, targetSide, targetSide)
     }
 
-    private fun decodeFromOffset(image: SceneImage, level: Int, requestedSide: Int): Bitmap? {
-        val targetSide = targetSideForLevel(level, requestedSide)
-
-        // Preferred path: BitmapRegionDecoder — no temp file, direct stream decode
-        val decoder = getOrCreateRegionDecoder(image)
-        if (decoder != null) {
-            return try {
-                decodeViaRegionDecoder(decoder, targetSide)
-                    // decodeRegion() can return null silently (corrupted data,
-                    // unsupported format, Samsung quirks). Fall back to the
-                    // reliable seek+read+decodeByteArray path instead of
-                    // returning null to the caller.
-                    ?: decodeFromOffsetFallback(image, targetSide)
-            } catch (e: Exception) {
-                Log.d(TAG, "RegionDecoder failed for ${image.name}, falling back", e)
-                regionDecoders.remove(DecoderKey(image.imageByteOffset, image.imageByteLength))
-                decodeFromOffsetFallback(image, targetSide)
-            }
-        }
-
-        // Fallback: old seek+read+decodeByteArray path (no temp file)
-        return decodeFromOffsetFallback(image, targetSide)
+    private fun decodeFromFile(image: SceneImage, level: Int, requestedSide: Int): Bitmap? {
+        // Whole-image BitmapRegionDecoder ignored sampling and produced blank
+        // pixels on Samsung devices. Keep ordinary LODs on BitmapFactory.
+        return decodeFromFileStream(image, targetSideForLevel(level, requestedSide))
     }
 
-    /**
-     * Decode via BitmapRegionDecoder. This is the happy path — it reads
-     * only the portions of the file it needs, with no intermediate copy.
-     *
-     * V_NOW (2026-06-16 user feedback "应用又闪退" + logcat
-     * "Canvas: trying to draw too large(347892948bytes) bitmap"):
-     * `BitmapRegionDecoder.decodeRegion(Rect, Options)` is documented to
-     * honour `Options.inSampleSize` (added in API 21), but in practice
-     * several Android framework combinations IGNORE it — the returned
-     * bitmap is the region at 1:1 pixel density regardless of
-     * `inSampleSize`. The SM-X810 (Adreno 730, Android 16) is one such
-     * combination; the user-visible symptom is a disk-backed
-     * `SceneImage` whose `displaySize` was set from the raw pixel
-     * dimensions (e.g. 9317×9333) by [PurFileParser] line 408 (the
-     * no-transform-in-.pur fallback path): the pipeline picks level 5
-     * (4096) → `calculateSampleSize(9317, 9333, 4096, 4096) = 2` →
-     * `decodeRegion` is asked for sample=2 but returns 1:1 → a
-     * 347MB ARGB_8888 bitmap lands in [ImageDecodePipeline]'s
-     * `onBitmapReady` → [PockRefCanvas] `drawSceneImage` →
-     * [androidx.compose.ui.graphics.drawscope.DrawScope.drawImage]
-     * → `BaseRecordingCanvas.drawBitmap` → `throwIfCannotDraw`
-     * past the ~200MB single-bitmap limit on most GPUs → crash.
-     *
-     * Fix: after `decodeRegion`, ALWAYS re-check the returned bitmap's
-     * long edge. If it exceeds [targetSide], force a precise
-     * [Bitmap.createScaledBitmap] downscale. This mirrors the
-     * [decodeSampledBitmap] helper used by the
-     * [decodeFromOffsetFallback] path (where
-     * `BitmapFactory.decodeByteArray` correctly honours
-     * `inSampleSize`, so the additional createScaledBitmap there
-     * is a precision step, not a safety net). After the fix, the
-     * region-decode path is also safe regardless of GPU/driver.
-     *
-     * Recycle the intermediate `decoded` if the scale pass
-     * produced a fresh bitmap (matches the recycle discipline in
-     * [decodeSampledBitmap] so we don't hold two copies of a
-     * 347MB allocation).
-     */
-    private fun decodeViaRegionDecoder(
-        decoder: BitmapRegionDecoder,
-        targetSide: Int,
-    ): Bitmap? {
-        val width = decoder.width
-        val height = decoder.height
-        if (width <= 0 || height <= 0) return null
-
-        val sampleSize = calculateSampleSize(width, height, targetSide, targetSide)
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-            inMutable = false
-        }
-        val decoded = decoder.decodeRegion(Rect(0, 0, width, height), opts)
-            ?: return null
-
-        val longSide = maxOf(decoded.width, decoded.height)
-        return if (longSide > targetSide) {
-            val scale = targetSide.toFloat() / longSide.toFloat()
-            val newW = (decoded.width * scale).toInt().coerceAtLeast(1)
-            val newH = (decoded.height * scale).toInt().coerceAtLeast(1)
-            decoded.scale(newW, newH, filter = true).also {
-                if (it !== decoded) decoded.recycle()
-            }
-        } else {
-            decoded
-        }
-    }
-
-    /**
-     * Fallback for images where BitmapRegionDecoder doesn't work.
-     * Uses seek+read+decodeByteArray instead of the old temp-file path.
-     * This avoids the file-creation overhead while still being correct.
-     */
-    private fun decodeFromOffsetFallback(image: SceneImage, targetSide: Int): Bitmap? {
-        val raf = sourceRaf ?: return null
+    /** Sample encoded file ranges through fresh bounded streams for each decode pass. */
+    private fun decodeFromFileStream(image: SceneImage, targetSide: Int): Bitmap? {
         return try {
-            synchronized(raf) {
-                raf.seek(image.imageByteOffset.toLong())
-                val bytes = ByteArray(image.imageByteLength)
-                raf.readFully(bytes)
-                decodeSampledBitmap(bytes, targetSide, targetSide)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            decodeSourceStream(image, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return readImageBytes(image)?.let { decodeWithImageDecoder(it, targetSide) }
             }
-        } catch (e: OutOfMemoryError) {
-            Log.w(TAG, "OOM in fallback decode for ${image.name}, retrying with 2x sample", e)
-            System.gc()
-            val raf2 = sourceRaf ?: return null
-            try {
-                synchronized(raf2) {
-                    raf2.seek(image.imageByteOffset.toLong())
-                    val bytes = ByteArray(image.imageByteLength)
-                    raf2.readFully(bytes)
-                    // Force higher sample size
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-                    val sample = calculateSampleSize(
-                        bounds.outWidth, bounds.outHeight,
-                        targetSide / 2, targetSide / 2 // halve the target → double the sample
-                    )
-                    val opts = BitmapFactory.Options().apply {
-                        inSampleSize = sample.coerceAtMost(MAX_SAMPLE_SIZE)
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
-                        inMutable = false
-                    }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                }
-            } catch (e2: Exception) {
-                Log.e(TAG, "Fallback decode also failed for ${image.name}", e2)
-                null
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = calculateSampleSize(bounds.outWidth, bounds.outHeight, targetSide, targetSide)
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inMutable = false
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Fallback decode failed for ${image.name}", e)
+            val decoded = try {
+                decodeSourceStream(image, options)
+            } catch (error: OutOfMemoryError) {
+                Log.w(TAG, "OOM decoding ${image.name}, retrying with 2x sample", error)
+                options.inSampleSize *= 2
+                decodeSourceStream(image, options)
+            } ?: return readImageBytes(image)?.let { decodeWithImageDecoder(it, targetSide) }
+            limitBitmapSize(decoded, targetSide)
+        } catch (error: Exception) {
+            Log.w(TAG, "File source decode failed for ${image.name}", error)
             null
+        }
+    }
+
+    private fun decodeSourceStream(image: SceneImage, options: BitmapFactory.Options): Bitmap? =
+        ImageSourceReader.open(image)?.buffered()?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, options)
+        }
+
+    private fun limitBitmapSize(bitmap: Bitmap, targetLongEdge: Int): Bitmap {
+        val longSide = maxOf(bitmap.width, bitmap.height)
+        if (longSide <= targetLongEdge) return bitmap
+        val scale = targetLongEdge.toFloat() / longSide.toFloat()
+        val width = (bitmap.width * scale).toInt().coerceAtLeast(1)
+        val height = (bitmap.height * scale).toInt().coerceAtLeast(1)
+        return bitmap.scale(width, height, filter = true).also {
+            if (it !== bitmap) bitmap.recycle()
         }
     }
 
     // ── Decode ladder logic ────────────────────────────────────────
 
     private fun pickDecodeLevel(targetSide: Int, maxLevel: Int): Int {
+        return coreDecodeLevelPlanner?.invoke(targetSide, maxLevel) {
+            pickKotlinDecodeLevel(targetSide, maxLevel)
+        } ?: pickKotlinDecodeLevel(targetSide, maxLevel)
+    }
+
+    private fun pickKotlinDecodeLevel(targetSide: Int, maxLevel: Int): Int {
         if (maxLevel >= ORIGINAL_LEVEL) return ORIGINAL_LEVEL
         // Pick the smallest ladder rung whose decoded size is >= targetSide
         // (after inSampleSize rounding). In practice, since inSampleSize
@@ -664,43 +474,19 @@ class SceneImageDecoder(
 
     // ── Disk cache key ─────────────────────────────────────────────
 
-    private fun diskCacheKey(image: SceneImage, level: Int): String {
-        // Use source fingerprint + image offset + level as the key.
-        // This means: same file, same image, same decode level → cache hit.
-        // Different file (different fingerprint) → cache miss → re-decode.
-        return "${sourceFingerprint}_${image.imageByteOffset}_${image.imageByteLength}_${image.id}_$level"
+    private fun diskCacheKey(sourceIdentity: String, level: Int): String =
+        "v${DISK_CACHE_VERSION}_${sourceIdentity}_$level"
+
+    private fun sourceIdentity(image: SceneImage): String? = try {
+        ImageSourceReader.identity(image)
+    } catch (error: Exception) {
+        Log.w(TAG, "Invalid image source for ${image.name}", error)
+        null
     }
 
     // ── Shared helpers ─────────────────────────────────────────────
 
-    /**
-     * Decode a JPEG/PNG/WebP byte array into a bitmap whose long edge
-     * is at most [reqWidth]/[reqHeight] (using [reqWidth] / [reqHeight]
-     * as the canvas-side target).
-     *
-     * V_NOW (2026-06-16 user feedback "应用又闪退" — round 2):
-     * [BitmapFactory.decodeByteArray] with `Options.inSampleSize` is
-     * documented to honour the sample, but on the SM-X810 (Adreno
-     * 730, Android 16) the framework actually returns a 1:1 bitmap
-     * (e.g. 9317×9333) for sample=2 — same symptom as the
-     * [BitmapRegionDecoder.decodeRegion] inSampleSize bug, but on
-     * the BitmapFactory path. The earlier fix in e4b2b31 (added
-     * createScaledBitmap after [decodeViaRegionDecoder]) didn't
-     * catch this because [getOrCreateRegionDecoder] is a stub that
-     * always returns null on this project (deliberate, see its
-     * KDoc about Samsung decode failures), so production decode
-     * never reached decodeViaRegionDecoder — it always went
-     * through [decodeFromOffsetFallback] → [decodeSampledBitmap].
-     *
-     * Fix: after [BitmapFactory.decodeByteArray] returns, ALWAYS
-     * check the bitmap's long edge. If it exceeds the requested
-     * max, force a precise [Bitmap.createScaledBitmap] downscale.
-     * This mirrors the e4b2b31 fix in [decodeViaRegionDecoder] and
-     * guarantees the returned bitmap fits the LOD budget regardless
-     * of whether inSampleSize is honoured on the target device.
-     * Intermediate bitmap is recycled if the scale pass produced
-     * a fresh bitmap.
-     */
+    /** Applies the LOD size limit even when a vendor codec ignores inSampleSize. */
     private fun decodeSampledBitmap(bytes: ByteArray, reqWidth: Int, reqHeight: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -729,17 +515,7 @@ class SceneImageDecoder(
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         } ?: return decodeWithImageDecoder(bytes, targetLongEdge)
 
-        val longSide = maxOf(decoded.width, decoded.height)
-        return if (longSide > targetLongEdge) {
-            val scale = targetLongEdge.toFloat() / longSide.toFloat()
-            val newW = (decoded.width * scale).toInt().coerceAtLeast(1)
-            val newH = (decoded.height * scale).toInt().coerceAtLeast(1)
-            decoded.scale(newW, newH, filter = true).also {
-                if (it !== decoded) decoded.recycle()
-            }
-        } else {
-            decoded
-        }
+        return limitBitmapSize(decoded, targetLongEdge)
     }
 
     /**
@@ -780,35 +556,6 @@ class SceneImageDecoder(
             }
         }
         return inSampleSize.coerceAtMost(MAX_SAMPLE_SIZE)
-    }
-
-    // ── Stream wrapper (reuses the one from PurFileParser) ─────────
-
-    private class RandomAccessFileRegionInputStream(
-        private val raf: RandomAccessFile,
-        private val startOffset: Long,
-        private var remaining: Long,
-    ) : InputStream() {
-        private var position = 0L
-
-        override fun read(): Int {
-            val buffer = ByteArray(1)
-            return if (read(buffer, 0, 1) == 1) buffer[0].toInt() and 0xFF else -1
-        }
-
-        override fun read(b: ByteArray, off: Int, len: Int): Int {
-            if (remaining <= 0L) return -1
-            val toRead = minOf(len.toLong(), remaining).toInt()
-            return synchronized(raf) {
-                raf.seek(startOffset + position)
-                val read = raf.read(b, off, toRead)
-                if (read > 0) {
-                    position += read
-                    remaining -= read
-                }
-                read
-            }
-        }
     }
 }
 
