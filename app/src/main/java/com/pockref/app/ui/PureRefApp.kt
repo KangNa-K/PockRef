@@ -321,10 +321,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -998,9 +996,11 @@ internal fun PockRefApp(
     // as the cache-invalidation key. Any change to any of these three
     // evicts the cached bitmap for that image.
     val imageCacheKeys = remember { mutableStateMapOf<String, Triple<String, Int, Int>>() }
-    DisposableEffect(state.images.map { it.id to Triple(imageFingerprint(it), it.intrinsicWidth, it.intrinsicHeight) }) {
-        val newKeys = state.images.associate { it.id to Triple(imageFingerprint(it), it.intrinsicWidth, it.intrinsicHeight) }
-        newKeys.forEach { (id, newKey) ->
+    val sourceCacheKeys = remember(state.images) {
+        state.images.associate { it.id to Triple(imageFingerprint(it), it.intrinsicWidth, it.intrinsicHeight) }
+    }
+    DisposableEffect(sourceCacheKeys) {
+        sourceCacheKeys.forEach { (id, newKey) ->
             val oldKey = imageCacheKeys[id]
             if (oldKey != null && oldKey != newKey) {
                 // Image bytes or intrinsic dimensions changed — evict stale cache
@@ -5248,12 +5248,18 @@ private fun PockRefCanvas(
         }
     }
     DisposableEffect(pipeline) {
-        pipeline.onBitmapReady = { imageId, level, bitmap ->
-            val current = bitmapCache[imageId]
-            // Only replace if level is higher (never downgrade)
-            if (current == null || level > current.first) {
-                bitmapCache[imageId] = level to bitmap.asImageBitmap()
+        pipeline.onBitmapReady = { image, level, bitmap ->
+            val latest = currentState.images.firstOrNull { it.id == image.id }
+            val current = bitmapCache[image.id]
+            val sameSource = latest != null &&
+                imageFingerprint(latest) == imageFingerprint(image) &&
+                latest.intrinsicWidth == image.intrinsicWidth &&
+                latest.intrinsicHeight == image.intrinsicHeight
+            val accepted = sameSource && (current == null || level > current.first)
+            if (accepted) {
+                bitmapCache[image.id] = level to bitmap.asImageBitmap()
             }
+            accepted
         }
         onDispose {
             pipeline.onBitmapReady = null
@@ -5357,13 +5363,6 @@ private fun PockRefCanvas(
     val currentFocusedHighResImageId by rememberUpdatedState(focusedHighResImageId)
     val currentTileImageId by rememberUpdatedState(tileImageId)
     val currentTilePipeline by rememberUpdatedState(tilePipeline)
-    val panViewportUpdates = remember {
-        MutableSharedFlow<Unit>(
-            replay = 0,
-            extraBufferCapacity = 1,
-            onBufferOverflow = BufferOverflow.DROP_OLDEST,
-        )
-    }
     var tileCacheImageId by remember { mutableStateOf<String?>(null) }
     var lastTapTime by remember { mutableLongStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
@@ -5450,16 +5449,11 @@ private fun PockRefCanvas(
 
     // Decode only the viewport and its prefetch ring; distant images wait
     // until a pan brings them close enough to render.
+    val decodeSources = remember(state.images) {
+        state.images.map { it.id to imageFingerprint(it) }
+    }
     LaunchedEffect(
-        state.images.map {
-            listOf(
-                it.id,
-                imageFingerprint(it),
-                it.imageByteOffset,
-                it.imageByteLength,
-                it.mimeType,
-            )
-        },
+        decodeSources,
         renderViewportSize,
         focusedHighResImageId,
     ) {
@@ -5502,7 +5496,7 @@ private fun PockRefCanvas(
         pipeline.onViewportChanged(
             images = s.images,
             viewportRect = android.graphics.RectF(viewport.left, viewport.top, viewport.right, viewport.bottom),
-            cachedImageIds = bitmapCache.keys.toSet(),
+            cachedImageIds = cachedLevels.keys,
             cachedLevels = cachedLevels,
         ) { image ->
             ImageDecodePolicy.requestFor(
@@ -5598,7 +5592,6 @@ private fun PockRefCanvas(
     }
 
     LaunchedEffect(
-        state.canvasScale,
         renderViewportSize,
         state.images,
         focusedHighResImageId,
@@ -5617,14 +5610,9 @@ private fun PockRefCanvas(
         tileRefreshQueue.consume { latestTileRefresh() }
     }
 
-    LaunchedEffect(state.canvasOffset) {
-        panViewportUpdates.tryEmit(Unit)
-    }
-
-    LaunchedEffect(panViewportUpdates) {
-        panViewportUpdates
-            .debounceCanvasPanViewportUpdates()
-            .collectLatest {
+    LaunchedEffect(pipeline, renderViewportSize) {
+        snapshotFlow { currentState.canvasOffset to currentState.canvasScale }
+            .collectViewportChanges {
                 requestViewportDecode()
                 tileRefreshQueue.request()
             }
@@ -8573,12 +8561,12 @@ private fun PockRefCanvas(
             } else {
                 null
             }
-            val cached = bitmapCache[image.id]?.second
+            val cached = bitmapCache[image.id]
             val tiles = tilesByImage[image.id]?.toMap().orEmpty()
             if (cached != null || gifSource != null || tiles.isNotEmpty()) {
                 drawSceneImage(
                     image = image,
-                    bitmap = cached,
+                    bitmap = cached?.second,
                     tiles = tiles,
                     gifPlaybackSource = gifSource,
                     gifPlaybackState = gifState,
@@ -8589,10 +8577,9 @@ private fun PockRefCanvas(
                     canvasOffset = renderCanvasOffset,
                     transientDragIds = state.transientDragImageIds,
                     transientDragDelta = state.transientDragDelta,
-                    posterizeLevels = state.posterizeLevelsFor(image.id),
+                    posterizeLevels = image.posterizeLevels,
                     posterizeCache = posterizeCache,
-                    posterizeSourceToken = posterizeSourceToken(image),
-                    bitmapDecodeLevel = bitmapCache[image.id]?.first ?: 0,
+                    bitmapDecodeLevel = cached?.first ?: 0,
                     gifFrameBitmapCache = gifFrameBitmapCache,
                     // V_NOW (4-corner scale handles):
                     // per-image handles are only drawn
@@ -9492,7 +9479,6 @@ private fun DrawScope.drawSceneImage(
     transientDragDelta: Offset,
     posterizeLevels: Int? = null,
     posterizeCache: PosterizeBitmapCache? = null,
-    posterizeSourceToken: String = com.pockref.app.ui.posterizeSourceToken(image),
     bitmapDecodeLevel: Int = 0,
     gifFrameBitmapCache: GifFrameBitmapCache? = null,
     /**
@@ -9555,9 +9541,7 @@ private fun DrawScope.drawSceneImage(
                         playback = gifPlaybackState,
                         width = width,
                         height = height,
-                        colorAdjust = image.colorAdjust,
-                        imageId = image.id,
-                        sourceToken = posterizeSourceToken,
+                        image = image,
                         posterizeLevels = posterizeLevels,
                         posterizeCache = posterizeCache,
                         frameBitmapCache = gifFrameBitmapCache,
@@ -9583,19 +9567,7 @@ private fun DrawScope.drawSceneImage(
                     val drawn = if (posterizeLevels != null && posterizeCache != null) {
                         val source = bitmap.asAndroidBitmap()
                         val request = PosterizeRequest(posterizeLevels, image.colorAdjust)
-                        val key = PosterizeCacheKey(
-                            imageId = image.id,
-                            sourceToken = posterizeSourceToken,
-                            decodeLevel = bitmapDecodeLevel,
-                            tileToken = null,
-                            levels = posterizeLevels,
-                            brightnessBits = image.colorAdjust.brightness.toBits(),
-                            contrastBits = image.colorAdjust.contrast.toBits(),
-                            saturationBits = image.colorAdjust.saturation.toBits(),
-                        )
-                        val fallback = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                            posterizeCache.getOrRequest(key, source, request)
-                        } else null
+                        val fallback = posterizeCache.cpuFallback(image, source, request, bitmapDecodeLevel)
                         var result = false
                         drawIntoCanvas { canvas ->
                             result = PosterizeRenderer.drawBitmap(
@@ -9623,19 +9595,7 @@ private fun DrawScope.drawSceneImage(
                         val source = bitmap.asAndroidBitmap()
                         val request = PosterizeRequest(posterizeLevels, image.colorAdjust)
                         val sourceRect = android.graphics.Rect(0, 0, source.width, source.height)
-                        val key = PosterizeCacheKey(
-                            imageId = image.id,
-                            sourceToken = posterizeSourceToken,
-                            decodeLevel = bitmapDecodeLevel,
-                            tileToken = null,
-                            levels = posterizeLevels,
-                            brightnessBits = image.colorAdjust.brightness.toBits(),
-                            contrastBits = image.colorAdjust.contrast.toBits(),
-                            saturationBits = image.colorAdjust.saturation.toBits(),
-                        )
-                        val fallback = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                            posterizeCache.getOrRequest(key, source, request)
-                        } else null
+                        val fallback = posterizeCache.cpuFallback(image, source, request, bitmapDecodeLevel)
                         var result = false
                         drawIntoCanvas { canvas ->
                             result = PosterizeRenderer.drawBitmap(
@@ -9665,7 +9625,6 @@ private fun DrawScope.drawSceneImage(
                         height = height,
                         posterizeLevels = posterizeLevels,
                         posterizeCache = posterizeCache,
-                        posterizeSourceToken = posterizeSourceToken,
                     )
                 }
                 if (isBoxSelectPreview && !isSelected) {
@@ -9733,7 +9692,6 @@ private fun DrawScope.drawImageTiles(
     height: Float,
     posterizeLevels: Int? = null,
     posterizeCache: PosterizeBitmapCache? = null,
-    posterizeSourceToken: String = com.pockref.app.ui.posterizeSourceToken(image),
 ) {
     val crop = image.cropRect ?: CropRect()
     val imageWidth = image.intrinsicWidth.toFloat()
@@ -9774,19 +9732,9 @@ private fun DrawScope.drawImageTiles(
         val drawn = if (posterizeLevels != null && posterizeCache != null) {
             val source = tile.asAndroidBitmap()
             val request = PosterizeRequest(posterizeLevels, image.colorAdjust)
-            val posterizeKey = PosterizeCacheKey(
-                imageId = image.id,
-                sourceToken = posterizeSourceToken,
-                decodeLevel = 0,
-                tileToken = "${key.column}:${key.row}",
-                levels = posterizeLevels,
-                brightnessBits = image.colorAdjust.brightness.toBits(),
-                contrastBits = image.colorAdjust.contrast.toBits(),
-                saturationBits = image.colorAdjust.saturation.toBits(),
+            val fallback = posterizeCache.cpuFallback(
+                image, source, request, tileToken = "${key.column}:${key.row}",
             )
-            val fallback = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                posterizeCache.getOrRequest(posterizeKey, source, request)
-            } else null
             var result = false
             drawIntoCanvas { canvas ->
                 result = PosterizeRenderer.drawBitmap(
@@ -9829,13 +9777,13 @@ private fun DrawScope.drawGifMovieFrame(
     playback: GifPlaybackState,
     width: Float,
     height: Float,
-    colorAdjust: ColorAdjust,
-    imageId: String,
-    sourceToken: String,
+    image: SceneImage,
     posterizeLevels: Int? = null,
     posterizeCache: PosterizeBitmapCache? = null,
     frameBitmapCache: GifFrameBitmapCache? = null,
 ) {
+    val imageId = image.id
+    val colorAdjust = image.colorAdjust
     val movie = source.movie
     val movieWidth = movie.width()
     val movieHeight = movie.height()
@@ -9855,19 +9803,9 @@ private fun DrawScope.drawGifMovieFrame(
         )
         movie.draw(frameCanvas, 0f, 0f, paint)
         val request = PosterizeRequest(posterizeLevels, colorAdjust)
-        val key = PosterizeCacheKey(
-            imageId = imageId,
-            sourceToken = sourceToken,
-            decodeLevel = 0,
-            tileToken = "gif-frame:${playback.frameIndex}",
-            levels = posterizeLevels,
-            brightnessBits = colorAdjust.brightness.toBits(),
-            contrastBits = colorAdjust.contrast.toBits(),
-            saturationBits = colorAdjust.saturation.toBits(),
+        val fallback = posterizeCache.cpuFallback(
+            image, frame, request, tileToken = "gif-frame:${playback.frameIndex}", snapshotSource = true,
         )
-        val fallback = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            posterizeCache.getOrRequest(key, frame, request, snapshotSource = true)
-        } else null
         drawIntoCanvas { canvas ->
             val drawn = PosterizeRenderer.drawBitmap(
                 canvas = canvas.nativeCanvas,
@@ -9950,9 +9888,8 @@ private fun BoxScope.HoverMagnifierOverlay(
             bitmap = cachedBitmap,
             geometry = geometry,
             progress = progress,
-            posterizeLevels = state.posterizeLevelsFor(hoveredImage.id),
+            posterizeLevels = hoveredImage.posterizeLevels,
             posterizeCache = posterizeCache,
-            posterizeSourceToken = posterizeSourceToken(hoveredImage),
             bitmapDecodeLevel = bitmapCache[hoveredImage.id]?.first ?: 0,
         )
     }
@@ -10035,7 +9972,6 @@ private fun DrawScope.drawHoverMagnifier(
     progress: Float,
     posterizeLevels: Int? = null,
     posterizeCache: PosterizeBitmapCache? = null,
-    posterizeSourceToken: String = com.pockref.app.ui.posterizeSourceToken(image),
     bitmapDecodeLevel: Int = 0,
 ) {
     if (progress <= 0f) return
@@ -10066,19 +10002,9 @@ private fun DrawScope.drawHoverMagnifier(
                     val drawn = if (posterizeLevels != null && posterizeCache != null) {
                         val source = bitmap.asAndroidBitmap()
                         val request = PosterizeRequest(posterizeLevels, image.colorAdjust)
-                        val key = PosterizeCacheKey(
-                            imageId = image.id,
-                            sourceToken = posterizeSourceToken,
-                            decodeLevel = bitmapDecodeLevel,
-                            tileToken = "magnifier",
-                            levels = posterizeLevels,
-                            brightnessBits = image.colorAdjust.brightness.toBits(),
-                            contrastBits = image.colorAdjust.contrast.toBits(),
-                            saturationBits = image.colorAdjust.saturation.toBits(),
+                        val fallback = posterizeCache.cpuFallback(
+                            image, source, request, bitmapDecodeLevel, tileToken = "magnifier",
                         )
-                        val fallback = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                            posterizeCache.getOrRequest(key, source, request)
-                        } else null
                         var result = false
                         drawIntoCanvas { canvas ->
                             result = PosterizeRenderer.drawBitmap(

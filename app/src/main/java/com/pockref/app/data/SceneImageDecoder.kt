@@ -410,7 +410,9 @@ class SceneImageDecoder(
                 return readImageBytes(image)?.let { decodeWithImageDecoder(it, targetSide) }
             }
             val options = BitmapFactory.Options().apply {
-                inSampleSize = calculateSampleSize(bounds.outWidth, bounds.outHeight, targetSide, targetSide)
+                inSampleSize = ImageDecodePolicy.calculateSampleSize(
+                    bounds.outWidth, bounds.outHeight, targetSide, MAX_SAMPLE_SIZE,
+                )
                 inPreferredConfig = Bitmap.Config.ARGB_8888
                 inMutable = false
             }
@@ -494,7 +496,9 @@ class SceneImageDecoder(
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             return decodeWithImageDecoder(bytes, targetLongEdge)
         }
-        val sample = calculateSampleSize(bounds.outWidth, bounds.outHeight, reqWidth, reqHeight)
+        val sample = ImageDecodePolicy.calculateSampleSize(
+            bounds.outWidth, bounds.outHeight, targetLongEdge, MAX_SAMPLE_SIZE,
+        )
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -544,18 +548,6 @@ class SceneImageDecoder(
             Log.w(TAG, "ImageDecoder fallback failed", error)
             null
         }
-    }
-
-    private fun calculateSampleSize(width: Int, height: Int, reqWidth: Int, reqHeight: Int): Int {
-        var inSampleSize = 1
-        if (height > reqHeight || width > reqWidth) {
-            val halfHeight = height / 2
-            val halfWidth = width / 2
-            while (halfHeight / inSampleSize >= reqHeight && halfWidth / inSampleSize >= reqWidth) {
-                inSampleSize *= 2
-            }
-        }
-        return inSampleSize.coerceAtMost(MAX_SAMPLE_SIZE)
     }
 }
 

@@ -1,11 +1,16 @@
 package com.pockref.app.ui
 
-import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.drop
 
-internal const val CANVAS_PAN_VIEWPORT_DECODE_DELAY_MS = 80L
+private const val VIEWPORT_DECODE_INTERVAL_MS = 80L
 
-@OptIn(FlowPreview::class)
-internal fun Flow<Unit>.debounceCanvasPanViewportUpdates(): Flow<Unit> =
-    debounce(CANVAS_PAN_VIEWPORT_DECODE_DELAY_MS)
+/** The scene effect handles the initial viewport. Keep the last change even during a long pinch. */
+internal suspend fun Flow<*>.collectViewportChanges(refresh: suspend () -> Unit) {
+    drop(1).conflate().collect {
+        refresh()
+        delay(VIEWPORT_DECODE_INTERVAL_MS)
+    }
+}

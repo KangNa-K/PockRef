@@ -1,278 +1,301 @@
 package com.pockref.app.data
 
 import android.graphics.Bitmap
+import android.graphics.RectF
 import android.util.Log
 import com.pockref.app.model.SceneImage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
- * Orchestrates image decoding for the canvas.
- *
- * This replaces the old PureRefApp.kt LaunchedEffect-based pipeline with
- * a structured, testable class. The old pipeline had these problems:
- *
- * 1. **Two-phase awaitAll blocks the entire pipeline** — thumbnail decode
- *    for image N+1 waits for full decode of image N. On a 500-image scene,
- *    the last thumbnail doesn't appear until ~250 full decodes complete.
- *
- * 2. **Fixed decode levels (256px / ≤2048px) ignore actual zoom** — at
- *    0.1× zoom you decode 2048px and draw it at 50px; at 3× zoom you
- *    decode 2048px and draw it at 6144px (truncated).
- *
- * 3. **No disk cache** — every scene open re-decodes every image from
- *    scratch, even if you opened the same file 5 minutes ago.
- *
- * 4. **Duplicated decode logic** — the main effect and viewportProbe
- *    effect each have their own inline decode function, sharing only the
- *    loadingImages set. Race conditions between the two produce duplicate
- *    work and wasted memory.
- *
- * This class solves all four:
- * - **Streaming decode**: thumbnails decode independently and call back
- *   immediately; full-res decodes proceed in the background.
- * - **Zoom-aware decode levels**: the decode ladder (128→256→512→...→4096)
- *   picks the right size based on actual display pixels.
- * - **Disk cache**: thumbnails are persisted as WebP; second open is instant.
- * - **Single decode path**: one [decode] method, one [Semaphore], one
- *   loading set. No duplication.
- *
- * Usage from PureRefApp.kt:
- * ```
- * val imagePipeline = remember { ImageDecodePipeline(SceneImageDecoder(cacheDir)) }
- * // On scene load:
- * imagePipeline.onSceneChanged(state.images, state.canvasOffset, ...)
- * // On pan/zoom:
- * imagePipeline.onViewportChanged(state.canvasOffset, state.canvasScale, ...)
- * ```
+ * Streams viewport LODs and nearby thumbnails. Each image has at most one current
+ * request, owned by the calling coroutine. Calls return after scheduling so a
+ * viewport collector can keep replacing obsolete work while decoding continues.
  */
-class ImageDecodePipeline(
-    private val decoder: SceneImageDecoder,
-    maxConcurrentDecodes: Int = 6, // Up from 4 — BitmapRegionDecoder is lighter than temp-file decode
+class ImageDecodePipeline internal constructor(
+    private val decodeImage: (SceneImage, ImageDecodeRequest, Boolean) -> SceneImageDecoder.DecodeResult?,
+    maxConcurrentDecodes: Int = 6,
 ) {
-    companion object {
-        private const val TAG = "ImageDecodePipeline"
+    constructor(
+        decoder: SceneImageDecoder,
+        maxConcurrentDecodes: Int = 6,
+    ) : this(
+        decodeImage = { image, request, isThumbnail ->
+            if (isThumbnail) {
+                decoder.decodeThumbnail(image)
+            } else {
+                decoder.decode(image, request.displayWidth, request.displayHeight, request.maxLevel)
+            }
+        },
+        maxConcurrentDecodes = maxConcurrentDecodes,
+    )
 
-        // Viewport margin multiplier. Images within this factor of the
-        // viewport edge are decoded proactively (reduces gray pop-in on
-        // small pans).
-        private const val PREFETCH_MARGIN = 0.25f
-
+    private companion object {
+        const val TAG = "ImageDecodePipeline"
+        const val PREFETCH_MARGIN = 0.25f
+        val THUMBNAIL_REQUEST = ImageDecodeRequest(256, 256, 1)
     }
 
-    private val decodePermits = Semaphore(maxConcurrentDecodes)
-    private val decodeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
-    // Currently-loading image IDs. Shared across all decode calls so
-    // parallel triggers (scene change + viewport change) don't duplicate work.
-    private val loadingImages = mutableSetOf<String>()
-
-    // ── Callbacks for Compose integration ──────────────────────────
-
-    /**
-     * Called when a bitmap is ready to display. The caller should update
-     * the Compose bitmap cache (mutableStateMapOf) so the draw loop picks
-     * it up on the next frame.
-     *
-     * Parameters: (imageId, decodeLevel, bitmap)
-     * - decodeLevel: index into SceneImageDecoder.DECODE_LADDER
-     */
-    var onBitmapReady: ((imageId: String, level: Int, bitmap: Bitmap) -> Unit)? = null
-
-    /**
-     * Called when the pipeline finishes all work for the current batch.
-     * Useful for clearing busy indicators.
-     */
-    var onBatchComplete: (() -> Unit)? = null
-
-    fun close() {
-        decodeScope.cancel()
-    }
-
-    // ── Public API ─────────────────────────────────────────────────
-
-    /**
-     * Called when the scene's image list changes (load, import, delete, reorder).
-     * Decodes all in-viewport images (thumbnail first, then full) and
-     * queues off-viewport images for delayed decode.
-     *
-     * @param images Current scene images.
-     * @param viewportRect World-space viewport rectangle.
-     * @param cachedImageIds Set of image IDs that already have a bitmap
-     *   in the Compose cache (skip re-decoding these).
-     * @param decodeRequestForImage Function that returns the display size
-     *   (in pixels) and max decode level for a given image at the current
-     *   zoom. This drives the decode ladder selection.
-     */
-    suspend fun onSceneChanged(
-        images: List<SceneImage>,
-        viewportRect: android.graphics.RectF,
-        cachedImageIds: Set<String>,
-        decodeRequestForImage: (SceneImage) -> ImageDecodeRequest,
+    // Byte arrays use reference identity, matching the immutable encoded payload
+    // shared by SceneImage.copy(). Empty arrays have no source identity.
+    private data class Source(
+        val bytes: ByteArray?,
+        val path: String?,
+        val offset: Long,
+        val length: Long,
+        val hash: String?,
+        val legacyOffset: Int,
+        val legacyLength: Int,
+        val mimeType: String,
+        val width: Int,
+        val height: Int,
     ) {
-        val toLoad = images.filter { it.id !in cachedImageIds && !isLoading(it.id) }
-        if (toLoad.isEmpty()) return
-
-        val (inView, offView) = toLoad.partition { image ->
-            rectsOverlap(imageWorldAabb(image), viewportRect)
-        }
-
-        // Prefetch ring: images just outside the viewport that are likely
-        // to pan into view soon. Decode at thumbnail level only.
-        val prefetchRect = expandedRect(viewportRect, PREFETCH_MARGIN)
-        val prefetch = offView.filter { image ->
-            rectsOverlap(imageWorldAabb(image), prefetchRect)
-        }
-        decodeScope.launch {
-            coroutineScope {
-                // Phase 1: in-viewport thumbnails.
-                inView.map { image ->
-                    async { decodeAndNotify(image, isThumbnail = true) }
-                }.awaitAll()
-
-                // Phase 2: in-viewport full-res + prefetch thumbnails.
-                val fullJobs = inView.map { image ->
-                    async {
-                        val request = decodeRequestForImage(image)
-                        decodeAndNotify(
-                            image = image,
-                            isThumbnail = false,
-                            displayWidth = request.displayWidth,
-                            displayHeight = request.displayHeight,
-                            maxLevel = request.maxLevel,
-                        )
-                    }
-                }
-                val prefetchJobs = prefetch.map { image ->
-                    async { decodeAndNotify(image, isThumbnail = true) }
-                }
-                (fullJobs + prefetchJobs).awaitAll()
-            }
-            onBatchComplete?.invoke()
-        }
-    }
-
-    /**
-     * Called when the user pans or zooms. Decodes any newly-visible images
-     * that aren't cached yet, and re-decodes visible images at a higher
-     * level if the zoom has increased enough to warrant it.
-     */
-    suspend fun onViewportChanged(
-        images: List<SceneImage>,
-        viewportRect: android.graphics.RectF,
-        cachedImageIds: Set<String>,
-        cachedLevels: Map<String, Int>, // imageId → currently-cached decode level
-        decodeRequestForImage: (SceneImage) -> ImageDecodeRequest,
-    ) {
-        val toDecode = images.filter { image ->
-            val aabb = imageWorldAabb(image)
-            if (!rectsOverlap(aabb, viewportRect)) return@filter false
-            if (isLoading(image.id)) return@filter false
-            if (image.id !in cachedImageIds) return@filter true
-            // Already cached — check if zoom increased enough to warrant
-            // a re-decode at a higher level
-            val request = decodeRequestForImage(image)
-            val targetSide = maxOf(request.displayWidth, request.displayHeight)
-            val currentLevel = cachedLevels[image.id] ?: 0
-            val desiredLevel = pickLevelForDisplaySize(targetSide, request.maxLevel)
-            desiredLevel > currentLevel
-        }
-        if (toDecode.isEmpty()) return
-
-        decodeScope.launch {
-            val jobs = toDecode.map { image ->
-                async {
-                    val request = decodeRequestForImage(image)
-                    decodeAndNotify(
-                        image = image,
-                        isThumbnail = false,
-                        displayWidth = request.displayWidth,
-                        displayHeight = request.displayHeight,
-                        maxLevel = request.maxLevel,
-                    )
-                }
-            }
-            jobs.awaitAll()
-        }
-    }
-
-    // ── Internal ───────────────────────────────────────────────────
-
-    private fun isLoading(imageId: String): Boolean = synchronized(loadingImages) {
-        imageId in loadingImages
-    }
-
-    private suspend fun decodeAndNotify(
-        image: SceneImage,
-        isThumbnail: Boolean,
-        displayWidth: Int = 256,
-        displayHeight: Int = 256,
-        maxLevel: Int = SceneImageDecoder.DECODE_LADDER.lastIndex,
-    ) {
-        synchronized(loadingImages) {
-            if (image.id in loadingImages) return
-            loadingImages.add(image.id)
-        }
-        try {
-            val result = decodePermits.withPermit {
-                withContext(Dispatchers.IO) {
-                    if (isThumbnail) {
-                        decoder.decodeThumbnail(image)
-                    } else {
-                        decoder.decode(image, displayWidth, displayHeight, maxLevel)
-                    }
-                }
-            }
-            if (result != null) {
-                onBitmapReady?.invoke(image.id, result.level, result.bitmap)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Decode failed for ${image.name}", e)
-        } finally {
-            synchronized(loadingImages) {
-                loadingImages.remove(image.id)
-            }
-        }
-    }
-
-    // ── Geometry helpers ───────────────────────────────────────────
-
-    private fun imageWorldAabb(image: SceneImage): android.graphics.RectF {
-        val hw = image.displaySize.width * image.scale / 2f
-        val hh = image.displaySize.height * image.scale / 2f
-        return android.graphics.RectF(
-            image.center.x - hw,
-            image.center.y - hh,
-            image.center.x + hw,
-            image.center.y + hh,
+        constructor(image: SceneImage) : this(
+            image.imageBytes.takeIf { it.isNotEmpty() }, image.sourcePath,
+            image.sourceOffset, image.sourceLength, image.sourceHash,
+            image.imageByteOffset, image.imageByteLength, image.mimeType,
+            image.intrinsicWidth, image.intrinsicHeight,
         )
     }
 
-    private fun rectsOverlap(a: android.graphics.RectF, b: android.graphics.RectF): Boolean {
-        return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+    private class DecodeTask(
+        val image: SceneImage,
+        val source: Source,
+        val request: ImageDecodeRequest,
+        val targetLevel: Int,
+        val thumbnailOnly: Boolean,
+        val thumbnailFirst: Boolean,
+    ) {
+        lateinit var job: Job
+        val thumbnailDone = CompletableDeferred<Unit>()
     }
 
-    private fun expandedRect(rect: android.graphics.RectF, marginFraction: Float): android.graphics.RectF {
+    private data class CachedImage(val source: Source, val level: Int)
+
+    private val decodePermits = Semaphore(maxConcurrentDecodes)
+    private val lock = Any()
+    private val tasks = mutableMapOf<String, DecodeTask>()
+    private val cachedSources = mutableMapOf<String, CachedImage>()
+    private var closed = false
+    private var revision = 0L
+    private var batchPending = false
+    private var batchJob: Job? = null
+
+    /** Runs on Main.immediate. Ownership transfers only when the callback returns true. */
+    var onBitmapReady: ((image: SceneImage, level: Int, bitmap: Bitmap) -> Boolean)? = null
+
+    /** Runs on Dispatchers.Main.immediate after the current scene batch drains. */
+    var onBatchComplete: (() -> Unit)? = null
+
+    fun close() {
+        val jobs = synchronized(lock) {
+            closed = true
+            val pending = tasks.values.map { it.job } + listOfNotNull(batchJob)
+            tasks.clear()
+            cachedSources.clear()
+            batchJob = null
+            batchPending = false
+            pending
+        }
+        jobs.forEach { it.cancel() }
+    }
+
+    suspend fun onSceneChanged(
+        images: List<SceneImage>,
+        viewportRect: RectF,
+        cachedImageIds: Set<String>,
+        decodeRequestForImage: (SceneImage) -> ImageDecodeRequest,
+    ) {
+        schedule(images, viewportRect, cachedImageIds, null, true, decodeRequestForImage)
+    }
+
+    suspend fun onViewportChanged(
+        images: List<SceneImage>,
+        viewportRect: RectF,
+        cachedImageIds: Set<String>,
+        cachedLevels: Map<String, Int>,
+        decodeRequestForImage: (SceneImage) -> ImageDecodeRequest,
+    ) {
+        schedule(images, viewportRect, cachedImageIds, cachedLevels, false, decodeRequestForImage)
+    }
+
+    private suspend fun schedule(
+        images: List<SceneImage>,
+        viewportRect: RectF,
+        cachedImageIds: Set<String>,
+        cachedLevels: Map<String, Int>?,
+        sceneChanged: Boolean,
+        decodeRequestForImage: (SceneImage) -> ImageDecodeRequest,
+    ) {
+        // Capture the caller before withContext creates its own short-lived Job.
+        // Decode children outlive this scheduling call and cancel with the caller.
+        val owner = CoroutineScope(currentCoroutineContext())
+        withContext(Dispatchers.Main.immediate) {
+            synchronized(lock) {
+                if (closed) return@synchronized
+                val prefetchRect = expandedRect(viewportRect, PREFETCH_MARGIN)
+                val desired = images.mapNotNull { image ->
+                    val source = Source(image)
+                    val cached = cachedSources.getOrPut(image.id) {
+                        CachedImage(source, if (image.id in cachedImageIds) Int.MAX_VALUE else -1)
+                    }
+                    val cacheValid = image.id in cachedImageIds && cached.source == source
+                    val cachedLevel = if (cacheValid) {
+                        cachedLevels?.get(image.id) ?: cached.level
+                    } else {
+                        -1
+                    }
+                    cachedSources[image.id] = CachedImage(
+                        if (image.id in cachedImageIds) cached.source else source, cachedLevel,
+                    )
+                    val bounds = imageWorldAabb(image)
+                    val visible = rectsOverlap(bounds, viewportRect)
+                    if (!visible && !rectsOverlap(bounds, prefetchRect)) return@mapNotNull null
+                    val request = if (visible) decodeRequestForImage(image) else THUMBNAIL_REQUEST
+                    val targetLevel = pickLevelForDisplaySize(
+                        maxOf(request.displayWidth, request.displayHeight), request.maxLevel,
+                    )
+                    if (cacheValid && (!visible || cachedLevel >= targetLevel)) return@mapNotNull null
+                    DecodeTask(image, source, request, targetLevel,
+                        thumbnailOnly = !visible, thumbnailFirst = sceneChanged && !cacheValid)
+                }.sortedBy { it.thumbnailOnly }.associateBy { it.image.id }
+
+                // Remove obsolete queued requests before letting new ones take permits.
+                val iterator = tasks.iterator()
+                while (iterator.hasNext()) {
+                    val (id, task) = iterator.next()
+                    val replacement = desired[id]
+                    if (!task.job.isActive || replacement == null ||
+                        task.source != replacement.source || task.targetLevel != replacement.targetLevel ||
+                        task.thumbnailOnly != replacement.thumbnailOnly
+                    ) {
+                        iterator.remove()
+                        task.job.cancel()
+                    }
+                }
+                cachedSources.keys.retainAll(images.map { it.id }.toSet())
+                val newTasks = mutableListOf<DecodeTask>()
+                for ((id, task) in desired) {
+                    if (id in tasks) continue
+                    task.job = owner.launch(Dispatchers.Main.immediate, start = CoroutineStart.LAZY) {
+                        val thumbnailLevel = try {
+                            if (task.thumbnailFirst || task.thumbnailOnly) {
+                                decodeAndNotify(task, isThumbnail = true)
+                            } else {
+                                null
+                            }
+                        } finally {
+                            task.thumbnailDone.complete(Unit)
+                        }
+                        if (!task.thumbnailOnly && (thumbnailLevel ?: -1) < task.targetLevel) {
+                            // Let every visible preview finish before larger decodes compete.
+                            val previews = synchronized(lock) {
+                                tasks.values.filter { it.thumbnailFirst && !it.thumbnailOnly }
+                                    .map { it.thumbnailDone }
+                            }
+                            previews.forEach { it.await() }
+                            decodeAndNotify(task, isThumbnail = false)
+                        }
+                    }
+                    tasks[id] = task
+                    task.job.invokeOnCompletion {
+                        task.thumbnailDone.complete(Unit)
+                        synchronized(lock) {
+                            if (tasks[id] === task) tasks.remove(id)
+                        }
+                    }
+                    newTasks += task
+                }
+                newTasks.forEach { it.job.start() }
+                revision++
+                val currentRevision = revision
+                batchJob?.cancel()
+                batchPending = batchPending || (sceneChanged && tasks.isNotEmpty())
+                if (batchPending) {
+                    val pending = tasks.values.map { it.job }
+                    batchJob = owner.launch(Dispatchers.Main.immediate) {
+                        pending.joinAll()
+                        currentCoroutineContext().ensureActive()
+                        synchronized(lock) {
+                            if (!closed && revision == currentRevision) {
+                                batchPending = false
+                                onBatchComplete?.invoke()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun decodeAndNotify(task: DecodeTask, isThumbnail: Boolean): Int? {
+        var result: SceneImageDecoder.DecodeResult? = null
+        var published = false
+        try {
+            decodePermits.withPermit {
+                withContext(Dispatchers.IO) {
+                    currentCoroutineContext().ensureActive()
+                    // Acquire ownership inside IO. Prompt cancellation may discard
+                    // withContext's return value after a synchronous decode finishes.
+                    result = decodeImage(task.image, task.request, isThumbnail)
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            val decoded = result ?: return null
+            withContext(Dispatchers.Main.immediate) {
+                currentCoroutineContext().ensureActive()
+                synchronized(lock) {
+                    if (closed || tasks[task.image.id] !== task) return@synchronized
+                    val cached = cachedSources[task.image.id]
+                    if (cached?.source == task.source && cached.level >= decoded.level) return@synchronized
+                    val callback = onBitmapReady ?: return@synchronized
+                    if (!callback(task.image, decoded.level, decoded.bitmap)) return@synchronized
+                    published = true
+                    if (!closed && tasks[task.image.id] === task) {
+                        cachedSources[task.image.id] = CachedImage(task.source, decoded.level)
+                    }
+                }
+            }
+            return decoded.level
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w(TAG, "Decode failed for ${task.image.name}", error)
+            return null
+        } finally {
+            if (!published) result?.bitmap?.recycle()
+        }
+    }
+
+    private fun imageWorldAabb(image: SceneImage): RectF {
+        val hw = image.displaySize.width * image.scale / 2f
+        val hh = image.displaySize.height * image.scale / 2f
+        return RectF(image.center.x - hw, image.center.y - hh, image.center.x + hw, image.center.y + hh)
+    }
+
+    private fun rectsOverlap(a: RectF, b: RectF): Boolean =
+        a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+
+    private fun expandedRect(rect: RectF, marginFraction: Float): RectF {
         val dx = rect.width() * marginFraction
         val dy = rect.height() * marginFraction
-        return android.graphics.RectF(rect.left - dx, rect.top - dy, rect.right + dx, rect.bottom + dy)
+        return RectF(rect.left - dx, rect.top - dy, rect.right + dx, rect.bottom + dy)
     }
 
     private fun pickLevelForDisplaySize(targetSide: Int, maxLevel: Int): Int {
         if (maxLevel >= SceneImageDecoder.ORIGINAL_LEVEL) return SceneImageDecoder.ORIGINAL_LEVEL
-        val cappedMaxLevel = maxLevel.coerceAtMost(SceneImageDecoder.DECODE_LADDER.lastIndex)
+        val cappedMaxLevel = maxLevel.coerceIn(0, SceneImageDecoder.DECODE_LADDER.lastIndex)
         for (i in 0..cappedMaxLevel) {
             if (SceneImageDecoder.DECODE_LADDER[i] >= targetSide) return i
         }

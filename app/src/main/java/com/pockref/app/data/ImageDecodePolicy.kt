@@ -12,6 +12,22 @@ data class ImageDecodeRequest(
 object ImageDecodePolicy {
     private const val DISPLAY_HEADROOM = 1.25f
 
+    internal fun calculateSampleSize(
+        width: Int,
+        height: Int,
+        targetLongEdge: Int,
+        maxSampleSize: Int,
+    ): Int {
+        val sourceLongEdge = maxOf(width, height)
+        val target = targetLongEdge.coerceAtLeast(1)
+        var sampleSize = 1
+        // Keep enough long-edge detail for the final size clamp, even for very thin images.
+        while (sampleSize <= maxSampleSize / 2 && sourceLongEdge / (sampleSize * 2) >= target) {
+            sampleSize *= 2
+        }
+        return sampleSize
+    }
+
     /**
      * Use the image's rendered size as the decode target. The viewport only
      * decides which images need decoding; it must not shrink this target,

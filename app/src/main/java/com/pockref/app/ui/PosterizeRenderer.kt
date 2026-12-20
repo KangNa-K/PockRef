@@ -81,38 +81,6 @@ internal fun posterizeSourceToken(image: SceneImage): String {
     return "$source:${image.intrinsicWidth}x${image.intrinsicHeight}"
 }
 
-internal fun posterizeCacheKeyForImage(
-    image: SceneImage,
-    sourceToken: String,
-    decodeLevel: Int,
-    levels: Int,
-): PosterizeCacheKey = PosterizeCacheKey(
-    imageId = image.id,
-    sourceToken = sourceToken,
-    decodeLevel = decodeLevel,
-    tileToken = null,
-    levels = levels,
-    brightnessBits = image.colorAdjust.brightness.toBits(),
-    contrastBits = image.colorAdjust.contrast.toBits(),
-    saturationBits = image.colorAdjust.saturation.toBits(),
-)
-
-internal fun posterizeCacheKeyForTile(
-    image: SceneImage,
-    sourceToken: String,
-    tileToken: String,
-    levels: Int,
-): PosterizeCacheKey = PosterizeCacheKey(
-    imageId = image.id,
-    sourceToken = sourceToken,
-    decodeLevel = 0,
-    tileToken = tileToken,
-    levels = levels,
-    brightnessBits = image.colorAdjust.brightness.toBits(),
-    contrastBits = image.colorAdjust.contrast.toBits(),
-    saturationBits = image.colorAdjust.saturation.toBits(),
-)
-
 /**
  * Owns only generated posterize outputs. Source bitmaps remain owned by the
  * existing decode/tile caches and are never recycled here.
@@ -126,12 +94,26 @@ internal class PosterizeBitmapCache(
 
     fun get(key: PosterizeCacheKey): Bitmap? = results[key]?.takeUnless { it.isRecycled }
 
-    fun getOrRequest(
-        key: PosterizeCacheKey,
+    fun cpuFallback(
+        image: SceneImage,
         source: Bitmap,
         request: PosterizeRequest,
+        decodeLevel: Int = 0,
+        tileToken: String? = null,
         snapshotSource: Boolean = false,
     ): Bitmap? {
+        // Only the CPU path needs a cache key. Resolving the source can stat a file.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return null
+        val key = PosterizeCacheKey(
+            imageId = image.id,
+            sourceToken = posterizeSourceToken(image),
+            decodeLevel = decodeLevel,
+            tileToken = tileToken,
+            levels = request.levels,
+            brightnessBits = request.colorAdjust.brightness.toBits(),
+            contrastBits = request.colorAdjust.contrast.toBits(),
+            saturationBits = request.colorAdjust.saturation.toBits(),
+        )
         get(key)?.let { return it }
         if (!PosterizeRenderer.isSupported(request.levels) || key in pending) return null
 

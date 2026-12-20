@@ -2,9 +2,6 @@ package com.pockref.app.ui
 
 import com.pockref.app.model.PockRefUiState
 
-internal fun PockRefUiState.posterizeLevelsFor(imageId: String): Int? =
-    images.firstOrNull { it.id == imageId }?.posterizeLevels
-
 internal fun PockRefUiState.openPosterizeControls(targetIds: Set<String>): PockRefUiState {
     val validTargets = targetIds.filterTo(linkedSetOf()) { id ->
         images.any { it.id == id }
