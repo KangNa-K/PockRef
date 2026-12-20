@@ -1,9 +1,9 @@
 {
-  "versionCode": 68,
-  "versionName": "2.7.0",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/904531595",
-  "sha256": "51f68905a5ddeef2e23d507135e47b797edc3326a1a7f1cb5bec00f7af0630a6",
-  "size": 3710158,
-  "notes": "# PockRef 2.7.0\n\n- 新增快速图片水印功能，支持 PNG、JPG 和 WebP 图片。\n- 支持平铺、居中和全屏水印模式，可调整透明度、大小、旋转角度和间距。\n- 新增常用旋转角度快捷按钮，支持 `-90°`、`-45°`、`-30°`、`-15°`、`0°`、`15°`、`30°`、`45°`、`90°` 和 `180°`。\n- 水印配置会随 `.pur` 场景保存，画布导出会包含当前显示的水印。\n- 优化大尺寸水印图片导入，增加尺寸和数据大小限制，降低内存压力。\n- 修复旧版 iOS 标记场景重开后水印丢失的问题。\n- 修复只有水印的空白画布无法导出的问题。\n- 优化水印参数调整的撤销记录，一次滑块拖动合并为一个撤销操作。\n",
-  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.7.0"
+  "versionCode": 69,
+  "versionName": "2.8.0",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/911379887",
+  "sha256": "843c194dcea2038274fe49cfc9d9295b7cea05ab291b513f68545931e881872e",
+  "size": 17947076,
+  "notes": "# PockRef 2.8.0\n\n- 修复应用缓存和数据持续膨胀的问题，启动时清理过期的图片源文件、Core 临时目录、优化备份和中断写入。\n- 保留自动保存和升级恢复文件，避免清理过程影响未完成的恢复操作。\n- 优化 PUR 场景图片资源生命周期，释放场景编解码过程中产生的临时源文件。\n- 优化磁盘缩略图缓存，校准实际占用、清理孤儿 WebP 文件并限制缓存上限为 64 MiB。\n- 修复图片优化取消或保存失败时撤销备份可能被误删的问题。\n- 改进大尺寸 PUR 场景的渲染和解码调度，降低加载过程中的内存和性能压力。\n",
+  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.8.0"
 }
