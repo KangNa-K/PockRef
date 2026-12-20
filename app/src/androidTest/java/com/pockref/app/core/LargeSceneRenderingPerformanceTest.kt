@@ -35,7 +35,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
-import com.pockref.app.BuildConfig
 import com.pockref.app.MainActivity
 import com.pockref.app.model.PockRefScene
 import com.pockref.app.ui.PockRefAction
@@ -62,7 +61,7 @@ import org.junit.runner.RunWith
 
 /**
  * Manual 175-image PUR benchmark. Supply an absolute, target-app-readable largeScenePath.
- * Optional largeSceneMode selects the core and largeSceneLabel identifies baseline/fixed reports.
+ * largeSceneLabel identifies the report.
  */
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = 29)
@@ -77,16 +76,13 @@ class LargeSceneRenderingPerformanceTest {
         assumeTrue("Supply largeScenePath to run the manual real-file benchmark", !path.isNullOrBlank())
         val source = File(checkNotNull(path)).canonicalFile
         assertTrue("largeScenePath must be a readable PUR file", source.isFile && source.canRead())
-        val modeName = arguments.getString("largeSceneMode") ?: CoreMode.configured().name
-        val mode = CoreMode.valueOf(modeName.uppercase(java.util.Locale.ROOT))
-        check(BuildConfig.DEBUG || mode == CoreMode.configured()) { "Mode overrides require a debug build" }
         val label = (arguments.getString("largeSceneLabel") ?: "manual")
             .replace(Regex("[^a-zA-Z0-9_-]"), "_").take(64).ifBlank { "manual" }
         val directory = File(target.cacheDir, "large-scene-${UUID.randomUUID()}")
         val application = RenderingApplication(target, directory)
-        val result = File(target.cacheDir, "large-scene-rendering-$label-${mode.name}-${UUID.randomUUID()}.json")
+        val result = File(target.cacheDir, "large-scene-rendering-$label-${UUID.randomUUID()}.json")
         val report = JSONObject().put("schemaVersion", 1).put("status", "running")
-            .put("label", label).put("mode", mode.name).put("configuredBuildMode", CoreMode.configured().name)
+            .put("label", label).put("core", "rust")
             .put("device", JSONObject().put("model", Build.MODEL).put("sdk", Build.VERSION.SDK_INT))
             .put("source", JSONObject().put("path", source.absolutePath).put("bytes", source.length()))
             .put("samplesPerPass", SAMPLES).put("warmups", WARMUPS).put("decodeSettleMs", DECODE_SETTLE_MS)
@@ -134,7 +130,6 @@ class LargeSceneRenderingPerformanceTest {
                 viewModel = vm
                 viewModelJob = vm.viewModelScope.coroutineContext[Job]
                 check(vm.getApplication<Application>() === application) { "Temporary ViewModel injection failed" }
-                assertEquals("Selected core mode", mode, vm.coreCoordinator.runtime.mode)
                 vm._uiState.value = vm.uiState.value.copy(
                     autoSaveEnabled = false, blankCanvasOpen = true, isBusy = true,
                     globalImageLock = false, lockCanvasFrozen = false,
@@ -171,8 +166,6 @@ class LargeSceneRenderingPerformanceTest {
             application.initializeDirectories()
             sourceHash = sha256(source)
             report.getJSONObject("source").put("sha256", sourceHash)
-            check(application.getSharedPreferences("pockref_core", Context.MODE_PRIVATE).edit()
-                .putString("internal_mode", mode.name).commit())
             check(application.getSharedPreferences("pockref_settings", Context.MODE_PRIVATE).edit()
                 .putBoolean("auto_save_enabled", false).commit())
             check(application.getSharedPreferences("pockref_updates", Context.MODE_PRIVATE).edit()
@@ -187,8 +180,8 @@ class LargeSceneRenderingPerformanceTest {
             val launched = checkNotNull(activity)
             val vm = checkNotNull(viewModel)
 
-            // Match production's Kotlin read, optional native read and source compaction on a worker.
-            // Kotlin publishes retained blobs in java.io.tmpdir, outside the temporary Application.
+            // Match production's file read and Rust source compaction on a worker.
+            // The codec publishes retained blobs in java.io.tmpdir, outside the temporary Application.
             val workingCopy = source.copyTo(File(directory, "scene.pur"))
             val loadStarted = now()
             val kotlinScene = try {
@@ -275,7 +268,6 @@ class LargeSceneRenderingPerformanceTest {
                 .put("peakPssKiB", peakMemory(memorySamples))
             instrumentation.runOnMainSync {
                 assertEquals("Final image count", scene.images.size, vm.uiState.value.images.size)
-                assertEquals("Core mode preserved", mode, vm.coreCoordinator.runtime.mode)
             }
         } catch (error: Throwable) {
             failure = error

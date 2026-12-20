@@ -47,7 +47,7 @@ class AutoSaveCoreIntegrationTest {
     private val extractedSources = linkedSetOf<File>()
     private var failingFormat: String? = null
     private var nativeWrites = 0
-    private val runtime = CoreRuntime(application, ::resolveBytes, overrideMode = CoreMode.RUST) { message, error ->
+    private val runtime = CoreRuntime(application, ::resolveBytes) { message, error ->
         diagnostics.add("$message ${error?.message.orEmpty()}")
     }
     private val manager = AutoSaveManager(

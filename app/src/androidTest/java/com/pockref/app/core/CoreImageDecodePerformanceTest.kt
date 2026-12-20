@@ -67,15 +67,12 @@ class CoreImageDecodePerformanceTest {
             .put("clock", "SystemClock.elapsedRealtimeNanos").put("durationUnit", "ns")
             .put("sizeUnit", "bytes").put("percentile", "nearest rank ceil(0.95 * count)")
             .put("warmupsPerWorkload", WARMUPS).put("samplesPerWorkload", SAMPLES)
-            .put("modeOrder", JSONArray(listOf("KOTLIN", "RUST")))
-            .put("configuredBuildMode", CoreMode.configured().name)
-            .put("processIsolated", false).put("performanceGatesEvaluated", false)
+            .put("core", "rust").put("processIsolated", false)
             .put("validationScope", "Decoded sizes, pixels, native diagnostics and owned-job cleanup")
             .put("firstDisplay", JSONObject().put("status", "unmeasured"))
             .put("scope", "Bitmap readiness at SceneImageDecoder return and pipeline callback delivery. Display presentation, GPU upload and drawing are unmeasured.")
-            .put("cacheScope", "Fresh CoreTileCache generation for each tile batch. LOD thumbnail disk caching disabled so every ladder sample decodes the JPEG. OS file cache is warmed and shared by sequential modes.")
-            .put("isolation", "Unique temporary Application files/cache. Explicit constructor modes. No preference reads or writes, Activity launch or user scene access.")
-            .put("modes", JSONObject())
+            .put("cacheScope", "Fresh CoreTileCache generation for each tile batch. LOD thumbnail disk caching disabled so every ladder sample decodes the JPEG. OS file cache is warmed and shared by the measurements.")
+            .put("isolation", "Unique temporary Application files/cache. Rust runtime and tile cache use only the temporary Application directories. No preference reads or writes, Activity launch or user scene access.")
         try {
             withTimeout(TOTAL_TIMEOUT_MS) {
                 val fixtureApplication = BenchmarkApplication(target, File(directory, "fixture"))
@@ -89,15 +86,12 @@ class CoreImageDecodePerformanceTest {
                 )
                 val requests = ImageTilePlanner.visibleTiles(image, Rect(1024f, 0f, 3072f, 2048f))
                 assertEquals("Four bounded full-size viewport tiles", 4, requests.size)
-                for (mode in listOf(CoreMode.KOTLIN, CoreMode.RUST)) {
-                    val output = JSONObject()
-                    report.getJSONObject("modes").put(mode.name, output)
-                    val application = BenchmarkApplication(target, File(directory, mode.name))
-                    withContext(Dispatchers.Main.immediate) {
-                        benchmarkMode(application, mode, image, requests, output)
-                    }
+                val output = JSONObject()
+                report.put("rust", output)
+                val application = BenchmarkApplication(target, File(directory, "rust"))
+                withContext(Dispatchers.Main.immediate) {
+                    benchmarkRust(application, image, requests, output)
                 }
-                compareModes(report)
                 report.put("status", "completed")
             }
             Unit
@@ -157,9 +151,8 @@ class CoreImageDecodePerformanceTest {
         return source
     }
 
-    private suspend fun benchmarkMode(
+    private suspend fun benchmarkRust(
         application: Application,
-        mode: CoreMode,
         image: SceneImage,
         requests: List<ImageTileRequest>,
         output: JSONObject,
@@ -170,16 +163,15 @@ class CoreImageDecodePerformanceTest {
         }
         val decoder = SceneImageDecoder(null)
         try {
-            CoreRuntime(application, { checkNotNull(decoder.readImageBytes(it)) }, mode, diagnostic).use { runtime ->
-                assertEquals(mode, runtime.mode)
+            CoreRuntime(application, { checkNotNull(decoder.readImageBytes(it)) }, diagnostic).use { runtime ->
                 decoder.coreDecodeLevelPlanner = runtime::decodeLevel
-                CoreTileCache(mode, report = diagnostic).use { cache ->
+                CoreTileCache(report = diagnostic).use { cache ->
                     withContext(Dispatchers.IO) { benchmarkLadder(decoder, image, output) }
                     benchmarkTiles(decoder, cache, image, requests, output)
                     benchmarkCancellation(decoder, cache, image, requests, output)
                     output.put("promptCancellationRegression",
                         verifyPromptCancellationDiscard(decoder, image, requests.first()))
-                    assertEquals("Native cache policy availability", mode == CoreMode.RUST, cache.active)
+                    assertTrue("Rust native tile cache availability", cache.active)
                 }
             }
         } finally {
@@ -492,36 +484,6 @@ class CoreImageDecodePerformanceTest {
             .put("unfinishedJobs", unfinished).put("activeJobs", active)
             .put("activeDecoderCalls", probe.inFlight.get())
             .put("decoderCallsStarted", probe.started.get()).put("decoderCallsFinished", probe.finished.get())
-    }
-
-    private fun compareModes(report: JSONObject) {
-        val modes = report.getJSONObject("modes")
-        val kotlin = modes.getJSONObject("KOTLIN")
-        val rust = modes.getJSONObject("RUST")
-        val ratios = JSONArray()
-        for (level in 0..SceneImageDecoder.ORIGINAL_LEVEL) {
-            val baseline = kotlin.getJSONArray("decodeLadder").getJSONObject(level)
-            val candidate = rust.getJSONArray("decodeLadder").getJSONObject(level)
-            assertEquals("Ladder bitmap policy parity",
-                baseline.getJSONArray("samples").getJSONObject(0).getJSONObject("bitmap").toString(),
-                candidate.getJSONArray("samples").getJSONObject(0).getJSONObject("bitmap").toString())
-            ratios.put(JSONObject().put("level", level).put("rustOverKotlinP95",
-                candidate.getJSONObject("decodeNs").getLong("p95Ns").toDouble() /
-                    baseline.getJSONObject("decodeNs").getLong("p95Ns").coerceAtLeast(1L)))
-        }
-        val baseline = kotlin.getJSONObject("tileDecode")
-        val candidate = rust.getJSONObject("tileDecode")
-        val kotlinTiles = baseline.getJSONArray("samples").getJSONObject(0).getJSONArray("tiles")
-        val rustTiles = candidate.getJSONArray("samples").getJSONObject(0).getJSONArray("tiles")
-        repeat(kotlinTiles.length()) { index ->
-            assertEquals("Tile bitmap policy parity", kotlinTiles.getJSONObject(index).getJSONObject("bitmap").toString(),
-                rustTiles.getJSONObject(index).getJSONObject("bitmap").toString())
-        }
-        report.put("comparison", JSONObject().put("decodeLadder", ratios)
-            .put("tileRequestToBitmapRustOverKotlinP95",
-                candidate.getJSONObject("requestToBitmapNs").getLong("p95Ns").toDouble() /
-                    baseline.getJSONObject("requestToBitmapNs").getLong("p95Ns").coerceAtLeast(1L))
-            .put("performanceGatesEvaluated", false))
     }
 
     private fun timingSummary(values: List<Long>): JSONObject {

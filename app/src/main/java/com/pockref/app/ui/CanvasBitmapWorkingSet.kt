@@ -1,6 +1,5 @@
 package com.pockref.app.ui
 
-import com.pockref.app.core.CoreMode
 import com.pockref.core.NativeBitmapCost
 import com.pockref.core.NativeBitmapWorkingSet
 
@@ -13,7 +12,6 @@ import com.pockref.core.NativeBitmapWorkingSet
 internal class CanvasBitmapWorkingSet(
     private val maximumEntryCount: Int = DEFAULT_MAXIMUM_ENTRY_COUNT,
     private val maximumCostBytes: Long = defaultMaximumCostBytes(),
-    private val mode: CoreMode = CoreMode.KOTLIN,
     private val report: (String, Throwable?) -> Unit = { _, _ -> },
 ) : AutoCloseable {
     internal data class BitmapInfo(
@@ -38,8 +36,7 @@ internal class CanvasBitmapWorkingSet(
         cached: Map<String, BitmapInfo>,
         protectedIds: Set<String>,
     ): Set<String> {
-        if (mode == CoreMode.KOTLIN || nativeUnavailable) return updateKotlin(cached, protectedIds)
-        val expected = if (mode == CoreMode.SHADOW) updateKotlin(cached, protectedIds) else null
+        if (nativeUnavailable) return updateKotlin(cached, protectedIds)
         val actual = try {
             val cache = native ?: NativeBitmapWorkingSet(
                 maximumEntryCount.coerceAtLeast(0).toUInt(), maximumCostBytes.coerceAtLeast(0).toULong(),
@@ -52,10 +49,6 @@ internal class CanvasBitmapWorkingSet(
         } catch (error: LinkageError) {
             disableNative(error)
             null
-        }
-        if (expected != null) {
-            if (actual != null && expected != actual) report("SHADOW bitmap working set discrepancy", null)
-            return expected
         }
         return actual ?: updateKotlin(cached, protectedIds)
     }

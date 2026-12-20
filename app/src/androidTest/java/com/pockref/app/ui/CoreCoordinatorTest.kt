@@ -8,7 +8,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.pockref.app.core.CoreMode
 import com.pockref.app.core.coreSampleImage
 import com.pockref.app.model.CanvasMarkupStroke
 import com.pockref.app.model.CanvasMarkupText
@@ -30,7 +29,7 @@ import org.junit.runner.RunWith
 class CoreCoordinatorTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
-    @Test fun toolbarCommandsAndHistoryUseTheNativeSession() = withViewModel(CoreMode.RUST) { vm ->
+    @Test fun toolbarCommandsAndHistoryUseTheNativeSession() = withViewModel() { vm ->
         val initial = vm.uiState.value.images.single()
         vm.onAction(PockRefAction.FlipHorizontal)
         assertEquals(!initial.flipX, vm.uiState.value.images.single().flipX)
@@ -45,8 +44,7 @@ class CoreCoordinatorTest {
         assertEquals(initial.flipY, vm.uiState.value.images.single().flipY)
     }
 
-    @Test fun frameBatchesProduceOneUndoAndPreserveUiStateInBothModes() {
-        for (mode in listOf(CoreMode.RUST, CoreMode.SHADOW)) withViewModel(mode) { vm ->
+    @Test fun frameBatchesProduceOneUndoAndPreserveUiState() = withViewModel { vm ->
             val initial = vm.uiState.value.images.single()
             vm.onAction(PockRefAction.BeginSceneGesture)
             for (x in listOf(20f, 40f, 60f)) {
@@ -65,11 +63,10 @@ class CoreCoordinatorTest {
             vm.onAction(PockRefAction.Redo)
             assertEquals(60f, vm.uiState.value.images.single().center.x)
             assertEquals(initial.id, vm.uiState.value.selectedImageId)
-        }
     }
 
     @Test fun closePivotPinchBatchesPreserveCropAndLockedSelectionAcrossModes() {
-        for (mode in CoreMode.entries) withViewModel(mode) { vm ->
+        withViewModel { vm ->
             val base = vm.uiState.value.images.single()
             val moving = base.copy(
                 id = "moving", center = Offset(40f, 30f), displaySize = Size2D(200f, 100f),
@@ -108,9 +105,9 @@ class CoreCoordinatorTest {
     }
 
     @Test fun multiImagePinchUsesCloseCompensationAndFarPivotFallbackAcrossModes() {
-        for (mode in CoreMode.entries) {
+        {
             for (worldPivot in listOf(Offset(10f, 5f), Offset(100000f, -100000f))) {
-                withViewModel(mode) { vm ->
+                withViewModel { vm ->
                     val base = vm.uiState.value.images.single()
                     val images = listOf(-50f, 50f).mapIndexed { index, x ->
                         base.copy(
@@ -151,7 +148,7 @@ class CoreCoordinatorTest {
     }
 
     @Test fun pinchBatchesClampScaleAndKeepUnwrappedRotationAcrossModes() {
-        for (mode in CoreMode.entries) withViewModel(mode) { vm ->
+        withViewModel { vm ->
             val base = vm.uiState.value.images.single()
             val moving = base.copy(id = "limits", scale = 7.5f, rotationDegrees = 350f)
             val locked = base.copy(id = "locked-limits", locked = true, scale = 0.05f)
@@ -190,7 +187,7 @@ class CoreCoordinatorTest {
     }
 
     @Test fun groupDragMovesCapturedUnlockedAnnotationsOnceAcrossModes() {
-        for (mode in CoreMode.entries) withViewModel(mode) { vm ->
+        withViewModel { vm ->
             val before = installGroupDragScene(vm)
             vm.onAction(PockRefAction.BeginImageDrag(before.images.first().id))
             assertEquals(setOf("inside-stroke", "inside-note"), vm.uiState.value.transientDragMarkupIds)
@@ -221,7 +218,7 @@ class CoreCoordinatorTest {
     }
 
     @Test fun groupDragCommitIntersectsFrozenMembershipWithUnlockedMarkupAcrossModes() {
-        for (mode in CoreMode.entries) withViewModel(mode) { vm ->
+        withViewModel { vm ->
             val before = installGroupDragScene(vm)
             vm.onAction(PockRefAction.BeginImageDrag(before.images.first().id))
             assertEquals(setOf("inside-stroke", "inside-note"), vm.uiState.value.transientDragMarkupIds)
@@ -246,7 +243,7 @@ class CoreCoordinatorTest {
     }
 
     @Test fun dragPurePanPreservesLegacyScaleRotationAndCropAcrossModes() {
-        for (mode in CoreMode.entries) withViewModel(mode) { vm ->
+        withViewModel { vm ->
             val image = vm.uiState.value.images.single().copy(scale = 9f, rotationDegrees = 720f)
             val before = installGestureScene(vm, listOf(image))
             vm.onAction(PockRefAction.BeginImageDrag(image.id))
@@ -357,33 +354,31 @@ class CoreCoordinatorTest {
     private fun assertOneUndoRedo(vm: PockRefViewModel, before: PockRefUiState, after: PockRefUiState) {
         assertEquals(1, vm.undoStackSize)
         assertEquals(0, vm.redoStackSize)
-        if (vm.coreCoordinator.runtime.mode != CoreMode.KOTLIN) assertTrue(vm.coreCoordinator.runtime.canUndo)
+        assertTrue(vm.coreCoordinator.runtime.canUndo)
         assertNoDiagnostics(vm)
         vm.onAction(PockRefAction.Undo)
         assertScenePose(before, vm.uiState.value)
         assertEquals(0, vm.undoStackSize)
         assertEquals(1, vm.redoStackSize)
-        if (vm.coreCoordinator.runtime.mode != CoreMode.KOTLIN) assertFalse(vm.coreCoordinator.runtime.canUndo)
+        assertFalse(vm.coreCoordinator.runtime.canUndo)
         assertNoDiagnostics(vm)
         vm.onAction(PockRefAction.Redo)
         assertScenePose(after, vm.uiState.value)
         assertEquals(1, vm.undoStackSize)
         assertEquals(0, vm.redoStackSize)
-        if (vm.coreCoordinator.runtime.mode != CoreMode.KOTLIN) assertFalse(vm.coreCoordinator.runtime.canRedo)
+        assertFalse(vm.coreCoordinator.runtime.canRedo)
         assertNoDiagnostics(vm)
     }
 
     private fun assertNoDiagnostics(vm: PockRefViewModel) {
         val errors = vm.snapshotRecentErrors()
-        assertTrue("${vm.coreCoordinator.runtime.mode} diagnostics $errors", errors.isEmpty())
+        assertTrue("Rust diagnostics $errors", errors.isEmpty())
     }
 
-    private fun withViewModel(mode: CoreMode, block: (PockRefViewModel) -> Unit) {
+    private fun withViewModel(block: (PockRefViewModel) -> Unit) {
         val directory = File(instrumentation.targetContext.cacheDir, "coordinator-${UUID.randomUUID()}")
         check(directory.mkdirs())
         val application = TestApplication(instrumentation.targetContext, directory)
-        application.getSharedPreferences("pockref_core", Context.MODE_PRIVATE)
-            .edit().putString("internal_mode", mode.name).commit()
         val store = ViewModelStore()
         lateinit var vm: PockRefViewModel
         try {
@@ -400,7 +395,6 @@ class CoreCoordinatorTest {
                     globalImageLock = false,
                 )
                 vm.coreCoordinator.reset()
-                assertEquals(mode, vm.coreCoordinator.runtime.mode)
                 block(vm)
             }
         } finally {

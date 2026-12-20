@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.receiveAsFlow
 
 /** Main-thread cache costs and leases paired with Android-owned bitmap handles. */
 internal class CoreTileCache(
-    private val mode: CoreMode,
     nativeBudgetBytes: Long = DEFAULT_NATIVE_BUDGET_BYTES,
     private val report: (String, Throwable?) -> Unit,
 ) : AutoCloseable {
@@ -32,7 +31,7 @@ internal class CoreTileCache(
     private var wanted = emptyMap<String, ImageTileRequest>()
     private var unavailable = false
 
-    val active: Boolean get() = mode == CoreMode.RUST && !unavailable && !closed
+    val active: Boolean get() = !unavailable && !closed
 
     fun prepare(
         sourceIdentity: String,

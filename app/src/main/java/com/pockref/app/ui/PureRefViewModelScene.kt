@@ -33,10 +33,16 @@ import com.pockref.app.model.hasSceneContent
 import com.pockref.app.model.toScene
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.UUID
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -46,6 +52,14 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
     private data class SceneToOpen(val uri: Uri, val dropRecentOnFailure: Boolean)
 
     private var sceneToOpenAfterConfirmation: SceneToOpen? = null
+    private val optimizationBackupLifecycle = OptimizationBackupLifecycle(
+        mainVm.getApplication<Application>().cacheDir,
+    )
+    private val optimizationRunLock = Any()
+    private var optimizationRunGeneration = 0L
+    private var pendingOptimizationBackup: OptimizationBackupLifecycle.PendingBackup? = null
+    private var optimizationCompletionJob: Job? = null
+    private var optimizationUndoInProgress = false
 
     private val supportedImageMimes = setOf(
         "image/jpeg", "image/png", "image/webp", "image/gif",
@@ -566,8 +580,18 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                         mainVm.takePersistableSceneAccess(uri)
                         mainVm.openSceneFile(uri).use { sceneFile ->
                             val kotlinScene = mainVm.codec.readFromFile(sceneFile.file)
-                            val scene = mainVm.coreCoordinator.runtime.readScene(sceneFile.file.absolutePath, kotlinScene)
-                            mainVm.coreCoordinator.runtime.compactSources(scene)
+                            var compactedScene: PockRefScene? = null
+                            try {
+                                val runtimeScene = mainVm.coreCoordinator.runtime.readScene(
+                                    sceneFile.file.absolutePath,
+                                    kotlinScene,
+                                )
+                                mainVm.coreCoordinator.runtime.compactSources(runtimeScene).also {
+                                    compactedScene = it
+                                }
+                            } finally {
+                                mainVm.codec.releaseSceneSources(kotlinScene, compactedScene)
+                            }
                         }
                     }
                 }
@@ -826,6 +850,25 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         val uri = mainVm.pendingSaveUri ?: return
         val truncate = mainVm.pendingSaveTruncate
 
+        val setup = try {
+            synchronized(optimizationRunLock) {
+                if (pendingOptimizationBackup != null || optimizationUndoInProgress) {
+                    return
+                }
+                val backup = optimizationBackupLifecycle.begin()
+                optimizationRunGeneration += 1L
+                optimizationCompletionJob?.cancel()
+                optimizationCompletionJob = null
+                pendingOptimizationBackup = backup
+                optimizationRunGeneration to backup
+            }
+        } catch (error: Exception) {
+            mainVm.reportError("无法创建图片优化撤销备份", error)
+            return
+        }
+        val generation = setup.first
+        val backupRun = setup.second
+
         mainVm._uiState.update {
             it.copy(
                 showBatchOptimizeConfirm = false,
@@ -834,70 +877,109 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         }
         mainVm.setBusy(true)
 
-        val appContext = mainVm.getApplication<Application>()
-        val bDir = File(appContext.cacheDir, "optimize_backup_${System.currentTimeMillis()}").also { it.mkdirs() }
-        mainVm.backupDir = bDir
-
         mainVm.imageOptimizer.startLazyBatchOptimize(
             tasks = lazyTasks,
             config = ImageOptimizer.saveOptimizeConfig(),
             concurrency = ImageOptimizer.DEFAULT_CONCURRENCY,
             onItemComplete = { result ->
-                val backupFile = File(bDir, "${result.imageId}.dat")
-                if (!backupFile.exists()) {
+                synchronized(optimizationRunLock) {
+                    if (optimizationRunGeneration != generation || pendingOptimizationBackup !== backupRun) {
+                        return@synchronized
+                    }
                     val currentImage = mainVm._uiState.value.images.find { it.id == result.imageId }
-                    val originalBytes = currentImage?.let { mainVm.resolveRawImageBytes(it) }
-                    if (originalBytes != null && originalBytes.isNotEmpty()) {
-                        backupFile.writeBytes(originalBytes)
-                        val metaFile = File(bDir, "${result.imageId}.mime")
-                        metaFile.writeText(currentImage.mimeType)
+                        ?: return@synchronized
+                    val originalBytes = mainVm.resolveRawImageBytes(currentImage)
+                        .takeIf { it.isNotEmpty() }
+                        ?: throw IOException("Cannot read original image ${currentImage.name} for backup")
+                    if (!optimizationBackupLifecycle.writeOriginal(
+                            backupRun,
+                            result.imageId,
+                            originalBytes,
+                            currentImage.mimeType,
+                        )
+                    ) {
+                        return@synchronized
                     }
-                }
-                mainVm._uiState.update { state ->
-                    val updatedImages = state.images.map { image ->
-                        if (image.id == result.imageId) {
-                            val newWidth = if (result.width > 0) result.width else image.intrinsicWidth
-                            val newHeight = if (result.height > 0) result.height else image.intrinsicHeight
-                            image.copy(
-                                imageBytes = result.bytes,
-                                mimeType = result.mimeType,
-                                intrinsicWidth = newWidth,
-                                intrinsicHeight = newHeight,
-                                imageByteOffset = -1,
-                                imageByteLength = 0,
-                                sourcePath = null,
-                                sourceOffset = 0L,
-                                sourceLength = 0L,
-                                sourceHash = null,
-                            )
-                        } else image
+                    mainVm._uiState.update { state ->
+                        val updatedImages = state.images.map { image ->
+                            if (image.id == result.imageId) {
+                                val newWidth = if (result.width > 0) result.width else image.intrinsicWidth
+                                val newHeight = if (result.height > 0) result.height else image.intrinsicHeight
+                                image.copy(
+                                    imageBytes = result.bytes,
+                                    mimeType = result.mimeType,
+                                    intrinsicWidth = newWidth,
+                                    intrinsicHeight = newHeight,
+                                    imageByteOffset = -1,
+                                    imageByteLength = 0,
+                                    sourcePath = null,
+                                    sourceOffset = 0L,
+                                    sourceLength = 0L,
+                                    sourceHash = null,
+                                )
+                            } else image
+                        }
+                        state.copy(images = updatedImages)
                     }
-                    state.copy(images = updatedImages)
                 }
             },
             onProgress = { progress ->
                 mainVm.viewModelScope.launch(Dispatchers.Main) {
-                    mainVm._uiState.update { state ->
-                        state.copy(
-                            batchOptimizeState = com.pockref.app.model.BatchOptimizeState(
-                                status = if (progress.isPaused) com.pockref.app.model.BatchOptimizeStatus.PAUSED else com.pockref.app.model.BatchOptimizeStatus.RUNNING,
-                                total = progress.total,
-                                completed = progress.completed,
-                                failed = progress.failed,
-                                skipped = progress.skipped,
-                                totalOriginalBytes = progress.totalOriginalBytes,
-                                totalOptimizedBytes = progress.totalOptimizedBytes,
-                                currentImageName = progress.currentImageName,
-                                isPaused = progress.isPaused,
-                            ),
-                        )
+                    synchronized(optimizationRunLock) {
+                        if (optimizationRunGeneration != generation || pendingOptimizationBackup !== backupRun) {
+                            return@synchronized
+                        }
+                        mainVm._uiState.update { state ->
+                            state.copy(
+                                batchOptimizeState = com.pockref.app.model.BatchOptimizeState(
+                                    status = if (progress.isPaused) com.pockref.app.model.BatchOptimizeStatus.PAUSED else com.pockref.app.model.BatchOptimizeStatus.RUNNING,
+                                    total = progress.total,
+                                    completed = progress.completed,
+                                    failed = progress.failed,
+                                    skipped = progress.skipped,
+                                    totalOriginalBytes = progress.totalOriginalBytes,
+                                    totalOptimizedBytes = progress.totalOptimizedBytes,
+                                    currentImageName = progress.currentImageName,
+                                    isPaused = progress.isPaused,
+                                ),
+                            )
+                        }
                     }
                 }
             },
             onComplete = { progress ->
-                mainVm.imageOptimizer.writeBatchOptimizeLog(progress)
-                mainVm.viewModelScope.launch(Dispatchers.Main) {
-                    applyBatchResultsAndSave(uri, truncate, progress)
+                synchronized(optimizationRunLock) {
+                    if (optimizationRunGeneration != generation || pendingOptimizationBackup !== backupRun) {
+                        return@synchronized
+                    }
+                    if (progress.isCancelled) {
+                        commitOptimizationBackup(backupRun)
+                        pendingOptimizationBackup = null
+                        optimizationCompletionJob = null
+                        return@synchronized
+                    }
+                    val job = mainVm.viewModelScope.launch(
+                        Dispatchers.Main,
+                        start = CoroutineStart.LAZY,
+                    ) {
+                        synchronized(optimizationRunLock) {
+                            if (optimizationRunGeneration != generation || pendingOptimizationBackup !== backupRun) {
+                                return@launch
+                            }
+                        }
+                        applyBatchResultsAndSave(uri, truncate, progress, generation, backupRun)
+                    }
+                    optimizationCompletionJob = job
+                    job.invokeOnCompletion {
+                        synchronized(optimizationRunLock) {
+                            if (optimizationRunGeneration == generation && pendingOptimizationBackup === backupRun) {
+                                commitOptimizationBackup(backupRun)
+                                pendingOptimizationBackup = null
+                                optimizationCompletionJob = null
+                            }
+                        }
+                    }
+                    job.start()
                 }
             },
         )
@@ -920,7 +1002,16 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
     }
 
     fun cancelBatchOptimize() {
+        val completionJob = synchronized(optimizationRunLock) {
+            optimizationRunGeneration += 1L
+            val job = optimizationCompletionJob
+            optimizationCompletionJob = null
+            pendingOptimizationBackup?.let(::commitOptimizationBackup)
+            pendingOptimizationBackup = null
+            job
+        }
         mainVm.imageOptimizer.cancelBatchOptimize()
+        completionJob?.cancel()
         sceneToOpenAfterConfirmation = null
         mainVm._uiState.update {
             it.copy(
@@ -960,6 +1051,24 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
 
     fun retryFailedOptimization() {
         val lazyTasks = mainVm.pendingLazyTasks ?: return
+        val failedIds = mainVm.imageOptimizer.batchProgress.value.failedIds
+        if (lazyTasks.none { it.imageId in failedIds }) return
+        val uri = mainVm.pendingSaveUri ?: return
+        val truncate = mainVm.pendingSaveTruncate
+        val setup = try {
+            synchronized(optimizationRunLock) {
+                if (pendingOptimizationBackup != null || optimizationUndoInProgress) return
+                val backup = optimizationBackupLifecycle.begin(preserveCommitted = true)
+                optimizationRunGeneration += 1L
+                pendingOptimizationBackup = backup
+                optimizationRunGeneration to backup
+            }
+        } catch (error: Exception) {
+            mainVm.reportError("无法创建图片优化撤销备份", error)
+            return
+        }
+        val generation = setup.first
+        val backupRun = setup.second
         mainVm._uiState.update {
             it.copy(
                 batchOptimizeState = it.batchOptimizeState.copy(
@@ -972,63 +1081,150 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
             config = ImageOptimizer.saveOptimizeConfig(),
             concurrency = 1,
             onItemComplete = { result ->
-                mainVm._uiState.update { state ->
-                    val updatedImages = state.images.map { image ->
-                        if (image.id == result.imageId) {
-                            val newWidth = if (result.width > 0) result.width else image.intrinsicWidth
-                            val newHeight = if (result.height > 0) result.height else image.intrinsicHeight
-                            image.copy(
-                                imageBytes = result.bytes,
-                                mimeType = result.mimeType,
-                                intrinsicWidth = newWidth,
-                                intrinsicHeight = newHeight,
-                                imageByteOffset = -1,
-                                imageByteLength = 0,
-                                sourcePath = null,
-                                sourceOffset = 0L,
-                                sourceLength = 0L,
-                                sourceHash = null,
-                            )
-                        } else image
+                synchronized(optimizationRunLock) {
+                    if (optimizationRunGeneration != generation || pendingOptimizationBackup !== backupRun) {
+                        return@synchronized
                     }
-                    state.copy(images = updatedImages)
+                    val currentImage = mainVm._uiState.value.images.find { it.id == result.imageId }
+                        ?: return@synchronized
+                    val originalBytes = mainVm.resolveRawImageBytes(currentImage)
+                        .takeIf { it.isNotEmpty() }
+                        ?: throw IOException("Cannot read original image ${currentImage.name} for backup")
+                    if (!optimizationBackupLifecycle.writeOriginal(
+                            backupRun,
+                            result.imageId,
+                            originalBytes,
+                            currentImage.mimeType,
+                        )
+                    ) {
+                        return@synchronized
+                    }
+                    mainVm._uiState.update { state ->
+                        state.copy(images = state.images.map { image ->
+                            if (image.id == result.imageId) {
+                                val newWidth = if (result.width > 0) result.width else image.intrinsicWidth
+                                val newHeight = if (result.height > 0) result.height else image.intrinsicHeight
+                                image.copy(
+                                    imageBytes = result.bytes,
+                                    mimeType = result.mimeType,
+                                    intrinsicWidth = newWidth,
+                                    intrinsicHeight = newHeight,
+                                    imageByteOffset = -1,
+                                    imageByteLength = 0,
+                                    sourcePath = null,
+                                    sourceOffset = 0L,
+                                    sourceLength = 0L,
+                                    sourceHash = null,
+                                )
+                            } else image
+                        })
+                    }
                 }
             },
             onProgress = { progress ->
                 mainVm.viewModelScope.launch(Dispatchers.Main) {
-                    mainVm._uiState.update { state ->
-                        state.copy(
-                            batchOptimizeState = com.pockref.app.model.BatchOptimizeState(
-                                status = com.pockref.app.model.BatchOptimizeStatus.RUNNING,
-                                total = progress.total,
-                                completed = progress.completed,
-                                failed = progress.failed,
-                                skipped = progress.skipped,
-                                totalOriginalBytes = progress.totalOriginalBytes,
-                                totalOptimizedBytes = progress.totalOptimizedBytes,
-                                currentImageName = progress.currentImageName,
-                            ),
-                        )
+                    synchronized(optimizationRunLock) {
+                        if (optimizationRunGeneration != generation || pendingOptimizationBackup !== backupRun) {
+                            return@synchronized
+                        }
+                        mainVm._uiState.update { state ->
+                            state.copy(
+                                batchOptimizeState = com.pockref.app.model.BatchOptimizeState(
+                                    status = com.pockref.app.model.BatchOptimizeStatus.RUNNING,
+                                    total = progress.total,
+                                    completed = progress.completed,
+                                    failed = progress.failed,
+                                    skipped = progress.skipped,
+                                    totalOriginalBytes = progress.totalOriginalBytes,
+                                    totalOptimizedBytes = progress.totalOptimizedBytes,
+                                    currentImageName = progress.currentImageName,
+                                ),
+                            )
+                        }
                     }
                 }
             },
             onComplete = { progress ->
-                mainVm.imageOptimizer.writeBatchOptimizeLog(progress)
-                mainVm.viewModelScope.launch(Dispatchers.Main) {
-                    val uri = mainVm.pendingSaveUri ?: return@launch
-                    val truncate = mainVm.pendingSaveTruncate
-                    applyBatchResultsAndSave(uri, truncate, progress)
+                synchronized(optimizationRunLock) {
+                    if (optimizationRunGeneration != generation || pendingOptimizationBackup !== backupRun) {
+                        return@synchronized
+                    }
+                    if (progress.isCancelled) {
+                        commitOptimizationBackup(backupRun)
+                        pendingOptimizationBackup = null
+                        optimizationCompletionJob = null
+                        return@synchronized
+                    }
+                    val job = mainVm.viewModelScope.launch(
+                        Dispatchers.Main,
+                        start = CoroutineStart.LAZY,
+                    ) {
+                        synchronized(optimizationRunLock) {
+                            if (optimizationRunGeneration != generation || pendingOptimizationBackup !== backupRun) {
+                                return@launch
+                            }
+                        }
+                        applyBatchResultsAndSave(uri, truncate, progress, generation, backupRun)
+                    }
+                    optimizationCompletionJob = job
+                    job.invokeOnCompletion {
+                        synchronized(optimizationRunLock) {
+                            if (optimizationRunGeneration == generation && pendingOptimizationBackup === backupRun) {
+                                commitOptimizationBackup(backupRun)
+                                pendingOptimizationBackup = null
+                                optimizationCompletionJob = null
+                            }
+                        }
+                    }
+                    job.start()
                 }
             },
         )
+    }
+
+    private fun commitOptimizationBackup(
+        backupRun: OptimizationBackupLifecycle.PendingBackup,
+    ): Boolean {
+        val commit = optimizationBackupLifecycle.commit(backupRun)
+        if (!commit.accepted) return false
+        mainVm.backupDir = commit.currentDirectory
+        mainVm._uiState.update { state ->
+            state.copy(canUndoOptimization = commit.currentDirectory?.exists() == true)
+        }
+        return true
     }
 
     private suspend fun applyBatchResultsAndSave(
         uri: Uri,
         truncate: Boolean,
         progress: ImageOptimizer.BatchProgress,
+        generation: Long,
+        backupRun: OptimizationBackupLifecycle.PendingBackup,
     ) {
-        val saveSuccess = writeSceneToFile(uri, truncate)
+        synchronized(optimizationRunLock) {
+            if (optimizationRunGeneration != generation || pendingOptimizationBackup !== backupRun) return
+        }
+        try {
+            withContext(Dispatchers.IO) {
+                mainVm.imageOptimizer.writeBatchOptimizeLog(progress)
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w("PockRefSave", "Could not write optimization log", error)
+        }
+        val saveSuccess = writeSceneToFile(uri, truncate, generation)
+
+        val outcome = synchronized(optimizationRunLock) {
+            if (optimizationRunGeneration != generation || pendingOptimizationBackup !== backupRun) {
+                return@synchronized null
+            }
+            if (!commitOptimizationBackup(backupRun)) return@synchronized null
+            val currentBackup = mainVm.backupDir
+            pendingOptimizationBackup = null
+            optimizationCompletionJob = null
+            saveSuccess to currentBackup
+        } ?: return
 
         mainVm._uiState.update { state ->
             state.copy(
@@ -1041,17 +1237,14 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                     totalOriginalBytes = progress.totalOriginalBytes,
                     totalOptimizedBytes = progress.totalOptimizedBytes,
                 ),
+                canUndoOptimization = if (outcome.first) {
+                    outcome.second?.exists() == true
+                } else {
+                    state.canUndoOptimization
+                },
             )
         }
-
-        if (saveSuccess) {
-            mainVm._uiState.update {
-                it.copy(
-                    canUndoOptimization = mainVm.backupDir != null && mainVm.backupDir!!.exists(),
-                )
-            }
-        }
-        finishPendingClose(saveSuccess)
+        finishPendingClose(outcome.first)
     }
 
     private fun finishPendingClose(saved: Boolean) {
@@ -1061,7 +1254,11 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         else mainVm._uiState.update { it.copy(showUnsavedChangesDialog = true) }
     }
 
-    private suspend fun writeSceneToFile(uri: Uri, truncate: Boolean): Boolean {
+    private suspend fun writeSceneToFile(
+        uri: Uri,
+        truncate: Boolean,
+        optimizationGeneration: Long? = null,
+    ): Boolean {
         mainVm._uiState.update { it.copy(isBusy = true, isSaving = true) }
         try {
             mainVm.sceneSaveMutex.withLock {
@@ -1111,37 +1308,61 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
             mainVm.reportError(message, error)
             return false
         } finally {
-            mainVm._uiState.update { it.copy(isBusy = false, isSaving = false) }
+            synchronized(optimizationRunLock) {
+                if (optimizationGeneration == null || optimizationRunGeneration == optimizationGeneration) {
+                    mainVm._uiState.update { it.copy(isBusy = false, isSaving = false) }
+                }
+            }
         }
     }
 
     fun undoLastOptimization() {
-        val bDir = mainVm.backupDir ?: return
-        if (!bDir.exists()) return
+        val bDir = synchronized(optimizationRunLock) {
+            if (optimizationUndoInProgress || pendingOptimizationBackup != null) return
+            (optimizationBackupLifecycle.currentDirectory() ?: mainVm.backupDir)
+                ?.takeIf(File::exists)
+                ?.also { optimizationUndoInProgress = true }
+                ?: return
+        }
 
         mainVm.viewModelScope.launch(Dispatchers.IO) {
-            val restored = mainVm._uiState.value.images.map { image ->
-                val datFile = File(bDir, "${image.id}.dat")
-                val mimeFile = File(bDir, "${image.id}.mime")
-                if (datFile.exists()) {
-                    val bytes = datFile.readBytes()
-                    val mime = if (mimeFile.exists()) mimeFile.readText() else image.mimeType
-                    mainVm.coreCoordinator.runtime.compactImage(image.copy(
-                        imageBytes = bytes, mimeType = mime, imageByteOffset = -1, imageByteLength = 0,
-                        sourcePath = null, sourceOffset = 0L, sourceLength = 0L, sourceHash = null,
-                    ))
-                } else image
-            }
+            try {
+                val restored = mainVm._uiState.value.images.map { image ->
+                    val backup = optimizationBackupLifecycle.readOriginal(bDir, image.id)
+                    if (backup != null) {
+                        val mime = backup.mimeType ?: image.mimeType
+                        mainVm.coreCoordinator.runtime.compactImage(image.copy(
+                            imageBytes = backup.bytes, mimeType = mime, imageByteOffset = -1, imageByteLength = 0,
+                            sourcePath = null, sourceOffset = 0L, sourceLength = 0L, sourceHash = null,
+                        ))
+                    } else image
+                }
 
-            withContext(Dispatchers.Main) {
-                mainVm._uiState.update { state ->
-                    state.copy(
-                        images = restored,
-                        canUndoOptimization = false,
-                    )
+                withContext(Dispatchers.Main) {
+                    mainVm._uiState.update { state ->
+                        state.copy(
+                            images = restored,
+                            canUndoOptimization = bDir.exists(),
+                        )
+                    }
+                    mainVm.notifyContentChanged()
+                    val consumed = optimizationBackupLifecycle.consume(bDir)
+                    if (consumed && mainVm.backupDir == bDir) mainVm.backupDir = null
+                    mainVm._uiState.update { state ->
+                        state.copy(canUndoOptimization = !consumed && mainVm.backupDir?.exists() == true)
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                withContext(Dispatchers.Main) {
+                    mainVm.reportError("撤销图片优化失败", error)
+                }
+            } finally {
+                synchronized(optimizationRunLock) {
+                    optimizationUndoInProgress = false
                 }
             }
-            mainVm.notifyContentChanged()
         }
     }
 
@@ -3007,6 +3228,147 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         } finally { canvas.restoreToCount(save) }
     }
 
+}
+
+/** Owns the one committed optimization undo directory and any in-flight replacement. */
+internal class OptimizationBackupLifecycle(private val cacheDir: File) {
+    internal class PendingBackup internal constructor(internal val directory: File)
+
+    internal data class BackupSnapshot(
+        val bytes: ByteArray,
+        val mimeType: String?,
+    )
+
+    internal data class CommitResult(
+        val accepted: Boolean,
+        val currentDirectory: File?,
+    )
+
+    private val lock = Any()
+    private var pendingBackup: PendingBackup? = null
+    private var committedDirectory: File? = null
+
+    fun begin(preserveCommitted: Boolean = false): PendingBackup = synchronized(lock) {
+        pendingBackup?.directory?.deleteRecursively()
+        pendingBackup = null
+
+        val directory = File(cacheDir, "$DIRECTORY_PREFIX${UUID.randomUUID()}")
+        if (!directory.mkdirs()) {
+            throw IOException("Could not create optimization backup directory")
+        }
+        if (preserveCommitted) {
+            try {
+                committedDirectory?.listFiles()?.forEach { existingBackup ->
+                    existingBackup.copyTo(File(directory, existingBackup.name))
+                }
+            } catch (error: Exception) {
+                directory.deleteRecursively()
+                throw IOException("Could not stage the current optimization backup", error)
+            }
+        }
+        PendingBackup(directory).also { pendingBackup = it }
+    }
+
+    fun writeOriginal(
+        backup: PendingBackup,
+        imageId: String,
+        bytes: ByteArray,
+        mimeType: String,
+    ): Boolean = synchronized(lock) {
+        if (pendingBackup !== backup || bytes.isEmpty()) return@synchronized false
+
+        val backupKey = imageBackupKey(imageId)
+        val dataFile = File(backup.directory, "$backupKey.dat")
+        val mimeFile = File(backup.directory, "$backupKey.mime")
+        if (dataFile.isFile && mimeFile.isFile) return@synchronized true
+
+        var complete = false
+        try {
+            dataFile.delete()
+            mimeFile.delete()
+            writeAtomically(dataFile, bytes)
+            writeAtomically(mimeFile, mimeType.toByteArray(Charsets.UTF_8))
+            complete = true
+            true
+        } finally {
+            if (!complete) {
+                dataFile.delete()
+                mimeFile.delete()
+            }
+        }
+    }
+
+    fun commit(backup: PendingBackup): CommitResult = synchronized(lock) {
+        if (pendingBackup !== backup) return@synchronized CommitResult(false, committedDirectory)
+
+        pendingBackup = null
+        val containsBackup = backup.directory.listFiles()?.any { file ->
+            file.isFile && file.name.endsWith(".dat")
+        } == true
+        if (!containsBackup) {
+            backup.directory.deleteRecursively()
+            return@synchronized CommitResult(true, committedDirectory)
+        }
+
+        val previousDirectory = committedDirectory
+        committedDirectory = backup.directory
+        if (previousDirectory != null && previousDirectory != backup.directory) {
+            previousDirectory.deleteRecursively()
+        }
+        CommitResult(true, committedDirectory)
+    }
+
+    fun discard(backup: PendingBackup) {
+        synchronized(lock) {
+            if (pendingBackup !== backup) return
+            pendingBackup = null
+            backup.directory.deleteRecursively()
+        }
+    }
+
+    fun currentDirectory(): File? = synchronized(lock) { committedDirectory }
+
+    fun readOriginal(directory: File, imageId: String): BackupSnapshot? = synchronized(lock) {
+        val backupKey = imageBackupKey(imageId)
+        val dataFile = File(directory, "$backupKey.dat")
+        if (!dataFile.isFile) return@synchronized null
+        val mimeFile = File(directory, "$backupKey.mime")
+        BackupSnapshot(
+            bytes = dataFile.readBytes(),
+            mimeType = mimeFile.takeIf(File::isFile)?.readText(Charsets.UTF_8),
+        )
+    }
+
+    fun consume(directory: File): Boolean = synchronized(lock) {
+        if (committedDirectory != directory) return@synchronized false
+        val removed = !directory.exists() || directory.deleteRecursively()
+        if (removed) committedDirectory = null
+        removed
+    }
+
+    private fun writeAtomically(target: File, bytes: ByteArray) {
+        val parent = target.parentFile ?: throw IOException("Backup has no parent directory")
+        val temporary = File.createTempFile("backup-", ".tmp", parent)
+        try {
+            FileOutputStream(temporary).use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+            if (!temporary.renameTo(target)) {
+                throw IOException("Could not finish writing optimization backup")
+            }
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private fun imageBackupKey(imageId: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(imageId.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    private companion object {
+        const val DIRECTORY_PREFIX = "optimize_backup_"
+    }
 }
 
 internal data class ImportedSceneMerge(

@@ -17,7 +17,7 @@ class CoreBitmapPolicyTest {
         val random = Random(7103L)
         val cached = linkedMapOf<String, CanvasBitmapWorkingSet.BitmapInfo>()
         CanvasBitmapWorkingSet(12, 48_000L).use { kotlin ->
-            CanvasBitmapWorkingSet(12, 48_000L, CoreMode.RUST) { message, _ ->
+            CanvasBitmapWorkingSet(12, 48_000L) { message, _ ->
                 diagnostics.add(message)
             }.use { rust ->
                 repeat(240) { step ->
@@ -41,13 +41,13 @@ class CoreBitmapPolicyTest {
     }
 
     @Test
-    fun shadowWorkingSetPreservesProtectedEntriesBeyondBudget() {
+    fun workingSetPreservesProtectedEntriesBeyondBudget() {
         val diagnostics = mutableListOf<String>()
         val cached = linkedMapOf(
             "a" to CanvasBitmapWorkingSet.BitmapInfo(2, 512, 512),
             "b" to CanvasBitmapWorkingSet.BitmapInfo(2, 512, 512),
         )
-        CanvasBitmapWorkingSet(0, 0L, CoreMode.SHADOW) { message, _ ->
+        CanvasBitmapWorkingSet(0, 0L) { message, _ ->
             diagnostics.add(message)
         }.use { cache ->
             assertTrue(cache.update(cached, cached.keys).isEmpty())

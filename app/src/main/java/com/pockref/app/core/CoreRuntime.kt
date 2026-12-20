@@ -6,7 +6,6 @@ import android.graphics.BitmapFactory
 import android.system.Os
 import android.util.Log
 import androidx.compose.ui.geometry.Rect
-import com.pockref.app.BuildConfig
 import com.pockref.app.data.ImageSourceReader
 import com.pockref.app.data.PurV2SceneWriter
 import com.pockref.app.model.PockRefScene
@@ -36,10 +35,8 @@ import org.json.JSONObject
 class CoreRuntime(
     application: Application,
     private val resolveBytes: (SceneImage) -> ByteArray,
-    overrideMode: CoreMode? = null,
     private val onDiagnostic: ((String, Throwable?) -> Unit)? = null,
 ) : Closeable {
-    val mode: CoreMode = overrideMode ?: configuredMode(application)
     private val sources = CoreSourceStore(application)
     private val mapper = SceneJsonMapper(sources, resolveBytes)
     private val lock = Any()
@@ -103,7 +100,6 @@ class CoreRuntime(
         gestureActive: Boolean,
         gestureCommands: List<JSONObject>?,
     ): PockRefScene {
-        if (mode == CoreMode.KOTLIN) return after
         return synchronized(lock) {
             if (closed) return@synchronized after
             latest = after
@@ -138,13 +134,13 @@ class CoreRuntime(
                     else active.apply(checkNotNull(commands.singleOrNull()))
                 val result = acceptPatch(before, patch)
                 if (!matchesExpected(result, after, patch)) {
-                    diagnostic("$mode native scene digest discrepancy after action")
+                    diagnostic("Rust native scene digest discrepancy after action")
                     acceptSnapshot(active.synchronize(mapper.toJson(after)))
                     current = after
                     return@synchronized after
                 }
                 mapper.remember(after)
-                val accepted = if (mode == CoreMode.RUST) result else after
+                val accepted = result
                 current = accepted
                 latest = accepted
                 accepted
@@ -160,7 +156,6 @@ class CoreRuntime(
 
     /** null explicitly asks the caller to run its Kotlin editing fallback. */
     fun execute(scene: PockRefScene, command: JSONObject, expected: PockRefScene? = null): PockRefScene? {
-        if (mode == CoreMode.KOTLIN || mode == CoreMode.SHADOW && expected == null) return null
         return synchronized(lock) {
             if (closed || !sourcesReady(scene, current)) return@synchronized null
             latest = scene
@@ -171,14 +166,7 @@ class CoreRuntime(
                     acceptSnapshot(active.synchronize(mapper.toJson(scene)))
                 }
                 val result = acceptPatch(scene, active.apply(command.toString()))
-                val accepted = if (expected != null) {
-                    if (!semanticSceneEquals(result, expected)) {
-                        diagnostic("SHADOW native command scene digest discrepancy")
-                        acceptSnapshot(active.synchronize(mapper.toJson(expected)))
-                    }
-                    mapper.remember(expected)
-                    expected
-                } else result
+                val accepted = result
                 accepted.also { current = it; latest = it }
             } catch (error: Exception) {
                 recoverAfterFailure("execute", scene, error)
@@ -194,7 +182,6 @@ class CoreRuntime(
     fun redo(scene: PockRefScene): PockRefScene? = execute(scene, JSONObject().put("type", "redo"))
 
     fun moveHistory(before: PockRefScene, expected: PockRefScene, redo: Boolean): PockRefScene {
-        if (mode == CoreMode.KOTLIN) return expected
         return synchronized(lock) {
             if (closed) return@synchronized expected
             latest = expected
@@ -213,7 +200,7 @@ class CoreRuntime(
                     return@synchronized recoverHistory(expected, "Native history result discrepancy, synchronizing Kotlin history result")
                 }
                 mapper.remember(expected)
-                val accepted = if (mode == CoreMode.RUST) result else expected
+                val accepted = result
                 current = accepted
                 latest = accepted
                 accepted
@@ -226,7 +213,6 @@ class CoreRuntime(
     }
 
     fun beginGesture(scene: PockRefScene) {
-        if (mode == CoreMode.KOTLIN) return
         synchronized(lock) {
             if (closed || gestureOpen || !sourcesReady(scene, current)) return
             try { startGesture(ensureSession(scene), scene) }
@@ -241,7 +227,6 @@ class CoreRuntime(
 
     /** Explicit scene load/new-board boundary. Normal accepted actions retain native history. */
     fun reset(scene: PockRefScene) {
-        if (mode == CoreMode.KOTLIN) return
         synchronized(lock) {
             if (closed) return
             latest = scene
@@ -261,19 +246,6 @@ class CoreRuntime(
 
     /** The Kotlin parser remains an explicit fallback. File sessions never replace the editor. */
     fun readScene(path: String, kotlinScene: PockRefScene): PockRefScene {
-        if (mode == CoreMode.KOTLIN) return kotlinScene
-        if (mode == CoreMode.SHADOW) {
-            val captured = try { compactSources(kotlinScene) to readNative(path) }
-            catch (error: Exception) { diagnostic("SHADOW native read failed, using Kotlin scene", error); return kotlinScene }
-            catch (error: LinkageError) { diagnostic("SHADOW native library unavailable, using Kotlin scene", error); return kotlinScene }
-            scope.launch {
-                try {
-                    compareFileScene(captured.first, captured.second, "read")
-                } catch (error: Exception) { diagnostic("SHADOW native read failed, using Kotlin scene", error) }
-                catch (error: LinkageError) { diagnostic("SHADOW native library unavailable, using Kotlin scene", error) }
-            }
-            return captured.first
-        }
         return try {
             readNative(path)
         } catch (error: Exception) {
@@ -287,27 +259,6 @@ class CoreRuntime(
 
     /** Call on IO. Each save owns a temporary native session with an immutable scene seed. */
     fun writeScene(scene: PockRefScene, output: File, format: String, fallback: (File) -> Unit) {
-        if (mode == CoreMode.KOTLIN) {
-            fallback(output)
-            return
-        }
-        if (mode == CoreMode.SHADOW) {
-            fallback(output)
-            val captured = try { compactSources(scene) }
-            catch (error: Exception) { diagnostic("SHADOW native save source preparation failed, Kotlin file retained", error); return }
-            scope.launch {
-                var temporary: File? = null
-                try {
-                    temporary = temporaryOutput(output)
-                    saveNative(captured, temporary, format)
-                    val hydrated = readNative(temporary.absolutePath)
-                    compareFileScene(captured, hydrated, "save")
-                } catch (error: Exception) { diagnostic("SHADOW native save failed, Kotlin file retained", error) }
-                catch (error: LinkageError) { diagnostic("SHADOW native library unavailable, Kotlin file retained", error) }
-                finally { temporary?.delete() }
-            }
-            return
-        }
         var temporary: File? = null
         try {
             temporary = temporaryOutput(output)
@@ -323,36 +274,28 @@ class CoreRuntime(
     }
 
     fun rotatedFootprint(width: Float, height: Float, rotationDegrees: Float, fallback: () -> Size2D): Size2D {
-        if (mode == CoreMode.KOTLIN) return fallback()
         return try {
             val native = nativeRotatedFootprint(width, height, rotationDegrees).let { Size2D(it.width, it.height) }
-            if (mode == CoreMode.SHADOW) {
-                fallback().also { if (!near(it.width, native.width) || !near(it.height, native.height)) diagnostic("SHADOW rotated footprint discrepancy") }
-            } else native
+            native
         } catch (error: Exception) { diagnostic("Native geometry failed, invoking Kotlin fallback", error); fallback() }
         catch (error: LinkageError) { diagnostic("Native geometry unavailable, invoking Kotlin fallback", error); fallback() }
     }
 
     fun decodeLevel(targetSide: Int, maximumLevel: Int, fallback: () -> Int): Int {
-        if (mode == CoreMode.KOTLIN || maximumLevel < 0) return fallback()
+        if (maximumLevel < 0) return fallback()
         return try {
             val actual = com.pockref.core.planDecodeLevel(targetSide.coerceAtLeast(0).toUInt(), maximumLevel.toUInt()).toInt()
-            if (mode == CoreMode.SHADOW) fallback().also {
-                if (it != actual) diagnostic("SHADOW decode ladder discrepancy")
-            } else actual
+            actual
         } catch (error: Exception) { diagnostic("Native decode ladder failed, invoking Kotlin policy", error); fallback() }
         catch (error: LinkageError) { diagnostic("Native decode ladder unavailable, invoking Kotlin policy", error); fallback() }
     }
 
     fun visibleTiles(image: SceneImage, viewport: Rect, fallback: () -> List<NativeTile>): List<NativeTile> {
-        if (mode == CoreMode.KOTLIN) return fallback()
         return try {
             if (sources.preparedSource(image) == null) return fallback()
             val json = synchronized(lock) { mapper.imageToJson(image) }
             val native = nativeVisibleTiles(json, NativeRect(viewport.left, viewport.top, viewport.right, viewport.bottom))
-            if (mode == CoreMode.SHADOW) fallback().also {
-                if (it != native) diagnostic("SHADOW visible tile discrepancy")
-            } else native
+            native
         } catch (error: Exception) { diagnostic("Native tiles failed, invoking Kotlin fallback", error); fallback() }
         catch (error: LinkageError) { diagnostic("Native tiles unavailable, invoking Kotlin fallback", error); fallback() }
     }
@@ -506,7 +449,7 @@ class CoreRuntime(
     }
 
     private fun recoverAfterFailure(operation: String, scene: PockRefScene, error: Throwable) {
-        diagnostic("$mode $operation failed, retaining Kotlin scene and resetting native session", error)
+        diagnostic("Rust $operation failed, retaining Kotlin scene and resetting native session", error)
         releaseSession()
         current = null
         latest = scene
@@ -589,14 +532,6 @@ class CoreRuntime(
         }
     }
 
-    private fun compareFileScene(expected: PockRefScene, actual: PockRefScene, operation: String) {
-        val first = CoreJson.objectFrom(sceneJsonForExport(expected))
-        val second = CoreJson.objectFrom(SceneJsonMapper(sources, resolveBytes).toJson(actual))
-        normalizeSources(first)
-        normalizeSources(second)
-        if (!CoreJson.nearEqual(first, second)) diagnostic("SHADOW native $operation scene digest discrepancy")
-    }
-
     private fun sceneJsonForExport(scene: PockRefScene, thumbnailFile: File? = null): String = synchronized(lock) {
         val json = if (current?.let { sameSceneReferences(it, scene) } == true) mapper.toJson(scene)
         else SceneJsonMapper(sources, resolveBytes).toJson(scene)
@@ -632,18 +567,6 @@ class CoreRuntime(
         return expected
     }
 
-    private fun normalizeSources(scene: JSONObject) {
-        val images = scene.getJSONArray("images")
-        for (index in 0 until images.length()) normalizeSource(images.getJSONObject(index))
-        scene.optJSONObject("watermark")?.let(::normalizeSource)
-    }
-
-    private fun normalizeSource(owner: JSONObject) {
-        val source = owner.getJSONObject("source")
-        val ref = CoreSourceRef(source.getString("path"), source.get("offset").toString().toULong(), source.get("length").toString().toULong())
-        owner.put("source", JSONObject().put("length", source.get("length")).put("hash", sources.contentHash(ref)))
-    }
-
     private fun temporaryOutput(output: File): File = File.createTempFile(".core-", ".pur", output.absoluteFile.parentFile)
 
     private fun diagnostic(message: String, error: Throwable? = null) {
@@ -651,8 +574,6 @@ class CoreRuntime(
         try { onDiagnostic?.invoke(message, error) }
         catch (callbackError: Exception) { Log.e("PockRefCore", "Diagnostic callback failed", callbackError) }
     }
-
-    private fun near(a: Float, b: Float): Boolean = kotlin.math.abs(a - b) <= maxOf(0.001f, kotlin.math.abs(b) * 0.00001f)
 
     private fun sameSceneReferences(a: PockRefScene, b: PockRefScene): Boolean = a === b ||
         sameElements(a.images, b.images) && sameElements(a.groups, b.groups) && sameMarkupReferences(a, b) && sameMetadata(a, b)
@@ -705,13 +626,4 @@ class CoreRuntime(
         catch (error: LinkageError) { recoverAfterFailure("endGesture", scene, error) }
     }
 
-    private companion object {
-        fun configuredMode(application: Application): CoreMode {
-            if (BuildConfig.DEBUG) {
-                application.getSharedPreferences("pockref_core", Application.MODE_PRIVATE)
-                    .getString("internal_mode", null)?.let { return CoreMode.parse(it) }
-            }
-            return CoreMode.configured()
-        }
-    }
 }

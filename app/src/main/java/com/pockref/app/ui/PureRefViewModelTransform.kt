@@ -666,7 +666,6 @@ class PockRefViewModelTransform(private val mainVm: PockRefViewModel) : AutoClos
     private val snapQueryBudget = CoreFrameQueryBudget()
     private val coreSnap by lazy(LazyThreadSafetyMode.NONE) {
         CoreSnap(
-            mode = mainVm.coreCoordinator.runtime.mode,
             frameQueryBudget = snapQueryBudget,
             report = mainVm.coreCoordinator.runtime::recordDiagnostic,
         )

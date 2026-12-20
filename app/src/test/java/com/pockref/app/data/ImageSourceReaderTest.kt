@@ -15,6 +15,8 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -207,6 +209,41 @@ class ImageSourceReaderTest {
 
         assertEquals(temporary.root, File(image.sourcePath!!).parentFile)
         assertArrayEquals(bytes, ImageSourceReader.read(image))
+    }
+
+    @Test
+    fun codecOwnedStreamBackingCanBeReleasedAfterSourceCopy() {
+        val codec = PurSceneCodec().apply { initCacheDir(temporary.root) }
+        val scene = try {
+            customScene(byteArrayOf(41, 42, 43)).inputStream().use(codec::read)
+        } catch (error: Throwable) {
+            codec.release()
+            throw error
+        }
+        val source = File(scene.images.single().sourcePath!!)
+        val original = scene.images.single()
+        val copiedBytes = checkNotNull(ImageSourceReader.read(original))
+        val durableFile = File(temporary.root, "durable-image.bin").apply { writeBytes(copiedBytes) }
+        val durableImage = original.copy(
+            imageBytes = ByteArray(0),
+            imageByteOffset = -1,
+            imageByteLength = 0,
+            sourcePath = durableFile.absolutePath,
+            sourceOffset = 0,
+            sourceLength = copiedBytes.size.toLong(),
+            sourceHash = null,
+        )
+        val durableScene = scene.copy(images = listOf(durableImage))
+
+        try {
+            assertTrue(source.isFile)
+            assertNotEquals(source.absolutePath, durableImage.sourcePath)
+            codec.releaseSceneSources(scene, durableScene)
+            assertFalse(source.exists())
+            assertArrayEquals(byteArrayOf(41, 42, 43), ImageSourceReader.read(durableImage))
+        } finally {
+            codec.release()
+        }
     }
 
     /** Version 1 private scenes contain inline payloads followed by fixed image metadata. */

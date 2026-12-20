@@ -1,15 +1,12 @@
 package com.pockref.app.data
 
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.util.Log
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.core.graphics.createBitmap
 import com.pockref.app.model.CanvasMarkupStroke
 import com.pockref.app.model.CanvasMarkupText
 import com.pockref.app.model.ColorAdjust
@@ -29,15 +26,10 @@ import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.security.MessageDigest
 import java.util.zip.CRC32
 import java.util.zip.DeflaterOutputStream
 import kotlin.math.atan2
-import kotlin.math.ceil
-import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.max
-import kotlin.math.sin
 
 class PurSceneCodec {
     fun write(scene: PockRefScene, output: OutputStream) {
@@ -95,17 +87,6 @@ class PurSceneCodec {
         ).toString())
     }
 
-    fun writeDesktopCompatible(scene: PockRefScene, output: OutputStream, workDir: File) {
-        writeLegacyStreaming(
-            scene = scene.withDesktopMarkupOverlay(),
-            output = output,
-            workDir = workDir,
-            includePockRefExtensions = false,
-            includeSceneMetadata = scene.images.any { it.showsOriginalResolution } || scene.groups.isNotEmpty(),
-            includeImageState = false,
-        )
-    }
-
     /** Write the native PureRef 2.x container, including native group membership. */
     fun writePureRefCompatible(scene: PockRefScene, output: OutputStream, workDir: File) {
         require(scene.markupCompatibilityWarning == null) { scene.markupCompatibilityWarning.orEmpty() }
@@ -137,170 +118,6 @@ class PurSceneCodec {
         val cropRect: CropRect?,
         val showsOriginalResolution: Boolean,
     )
-
-    private data class DesktopMarkupOverlay(
-        val bytes: ByteArray,
-        val width: Int,
-        val height: Int,
-    )
-
-    fun writeLegacy(scene: PockRefScene, output: OutputStream) {
-        val images = scene.images.sortedBy { it.zIndex }
-        val legacy = ByteArrayOutputStream()
-        legacy.write(ByteArray(224))
-
-        val imageRecords = images.mapIndexed { index, image ->
-            val pngBytes = ensurePngBytes(resolveImageBytes(image))
-            require(pngBytes.copyOfRange(0, minOf(pngBytes.size, PNG_SIGNATURE.size)).contentEquals(PNG_SIGNATURE)) {
-                "Legacy PockRef writer requires PNG image bytes"
-            }
-            val start = legacy.size()
-            legacy.write(pngBytes)
-            val end = legacy.size()
-            LegacyImageRecord(
-                start = start.toLong(),
-                end = end.toLong(),
-                transform = LegacyImageTransform(
-                    id = index,
-                    source = image.name,
-                    name = image.name,
-                    matrix = matrixForLegacy(image),
-                    x = image.center.x.toDouble(),
-                    y = image.center.y.toDouble(),
-                    zLayer = image.zIndex.toDouble(),
-                    matrixBeforeCrop = LEGACY_IDENTITY_MATRIX,
-                    xCrop = -(image.intrinsicWidth / 2.0),
-                    yCrop = -(image.intrinsicHeight / 2.0),
-                    scaleCrop = 1.0,
-                    pointX = legacyDefaultPointX(image.intrinsicWidth),
-                    pointY = legacyDefaultPointY(image.intrinsicHeight),
-                    colorAdjust = image.colorAdjust,
-                )
-            )
-        }
-
-        imageRecords.forEach { record ->
-            writeLegacyImageTransform(legacy, record.transform)
-        }
-
-        legacy.writeStringUtf16Be(scene.name)
-        legacy.writeLegacySceneMetadata(scene, images)
-        val fileLength = legacy.size()
-
-        imageRecords.forEach { record ->
-            legacy.writeIntBe(record.transform.id)
-            legacy.writeLongBe(record.start)
-            legacy.writeLongBe(record.end)
-        }
-
-        // Keep the legacy header/index untouched for desktop readers, but
-        // persist PockRef's canvas color in a trailing block they can ignore.
-        legacy.write(LEGACY_BACKGROUND_TRAILER_MAGIC)
-        legacy.writeLongBe(scene.backgroundColor.value.toLong())
-
-        val withRefs = legacy.toByteArray()
-        val canvas = legacyCanvasBounds(images)
-        ByteBuffer.wrap(withRefs, 0, 4).order(ByteOrder.BIG_ENDIAN).putInt(8)
-        "1.10".toByteArray(Charsets.UTF_16BE).copyInto(withRefs, destinationOffset = 4)
-        ByteBuffer.wrap(withRefs, 12, 2).order(ByteOrder.BIG_ENDIAN).putShort(images.size.toShort())
-        ByteBuffer.wrap(withRefs, 14, 2).order(ByteOrder.BIG_ENDIAN).putShort(images.size.toShort())
-        ByteBuffer.wrap(withRefs, 16, 8).order(ByteOrder.BIG_ENDIAN).putLong(fileLength.toLong())
-        ByteBuffer.wrap(withRefs, 24, 4).order(ByteOrder.BIG_ENDIAN).putInt(12)
-        ByteBuffer.wrap(withRefs, 40, 4).order(ByteOrder.BIG_ENDIAN).putInt(64)
-        ByteBuffer.wrap(withRefs, 108, 4).order(ByteOrder.BIG_ENDIAN).putInt(images.size)
-        ByteBuffer.wrap(withRefs, 112, 8).order(ByteOrder.BIG_ENDIAN).putDouble(canvas[0])
-        ByteBuffer.wrap(withRefs, 120, 8).order(ByteOrder.BIG_ENDIAN).putDouble(canvas[1])
-        ByteBuffer.wrap(withRefs, 128, 8).order(ByteOrder.BIG_ENDIAN).putDouble(canvas[2])
-        ByteBuffer.wrap(withRefs, 136, 8).order(ByteOrder.BIG_ENDIAN).putDouble(canvas[3])
-        ByteBuffer.wrap(withRefs, 144, 8).order(ByteOrder.BIG_ENDIAN).putDouble(1.0)
-        ByteBuffer.wrap(withRefs, 176, 8).order(ByteOrder.BIG_ENDIAN).putDouble(1.0)
-        ByteBuffer.wrap(withRefs, 208, 8).order(ByteOrder.BIG_ENDIAN).putDouble(1.0)
-        ByteBuffer.wrap(withRefs, 216, 4).order(ByteOrder.BIG_ENDIAN).putInt(0)
-        ByteBuffer.wrap(withRefs, 220, 4).order(ByteOrder.BIG_ENDIAN).putInt(0)
-        val md5 = MessageDigest.getInstance("MD5").digest(withRefs.copyOfRange(108, withRefs.size))
-        val md5Hex = md5.joinToString("") { "%02x".format(it) }
-        val md5Bytes = md5Hex.toByteArray(Charsets.UTF_16BE)
-        System.arraycopy(md5Bytes, 0, withRefs, 44, md5Bytes.size.coerceAtMost(64))
-        output.write(withRefs)
-    }
-
-    private fun legacySceneMetadataPayload(
-        scene: PockRefScene,
-        images: List<SceneImage> = scene.images.sortedBy { it.zIndex },
-        includeImageState: Boolean = true,
-    ): ByteArray =
-        ByteArrayOutputStream().apply {
-            writeDoubleBe(scene.defaultSpacing.width.toDouble())
-            writeDoubleBe(scene.defaultSpacing.height.toDouble())
-            writeIntBe(scene.defaultAlignment.ordinal)
-            writeMarkupBlock(scene)
-            writeOriginalResolutionBlock(images)
-            if (includeImageState) writeImageStateBlock(images)
-            writeSceneGroupsBlock(
-                scene.groups,
-                images.mapIndexed { index, image -> image.id to index.toString() }.toMap(),
-                includeMovesAsUnit = false,
-            )
-        }.toByteArray()
-
-    private fun OutputStream.writeLegacySceneMetadata(
-        scene: PockRefScene,
-        images: List<SceneImage>,
-        includeImageState: Boolean = true,
-    ) {
-        val metadataPayload = legacySceneMetadataPayload(scene, images, includeImageState)
-        writeIntBe(metadataPayload.size)
-        write(metadataPayload)
-    }
-
-    private fun RandomAccessFile.writeLegacySceneMetadata(
-        scene: PockRefScene,
-        images: List<SceneImage>,
-        includeImageState: Boolean = true,
-    ) {
-        val metadataPayload = legacySceneMetadataPayload(scene, images, includeImageState)
-        writeIntBe(metadataPayload.size)
-        write(metadataPayload)
-    }
-
-    private fun OutputStream.writeOriginalResolutionBlock(images: List<SceneImage>) {
-        write(ORIGINAL_RESOLUTION_MAGIC)
-        writeIntBe(images.size)
-        images.forEach { image ->
-            write(if (image.showsOriginalResolution) 1 else 0)
-        }
-    }
-
-    private fun OutputStream.writeImageStateBlock(images: List<SceneImage>) {
-        write(IMAGE_STATE_MAGIC)
-        writeIntBe(images.size)
-        images.forEachIndexed { legacyIndex, image ->
-            writeIntLe(legacyIndex)
-            writeFloatLe(image.center.x)
-            writeFloatLe(image.center.y)
-            writeFloatLe(image.displaySize.width)
-            writeFloatLe(image.displaySize.height)
-            writeFloatLe(image.colorAdjust.brightness)
-            writeFloatLe(image.colorAdjust.contrast)
-            writeFloatLe(image.colorAdjust.saturation)
-            writeIntLe(image.posterizeLevels?.toSupportedPosterizeLevel() ?: 0)
-            writeFloatLe(image.rotationDegrees)
-            writeFloatLe(image.scale)
-            writeBooleanByte(image.flipX)
-            writeBooleanByte(image.flipY)
-            writeIntLe(image.zIndex)
-            writeBooleanByte(image.locked)
-            val crop = image.cropRect
-            writeBooleanByte(crop != null)
-            if (crop != null) {
-                writeFloatLe(crop.left)
-                writeFloatLe(crop.top)
-                writeFloatLe(crop.right)
-                writeFloatLe(crop.bottom)
-            }
-            writeBooleanByte(image.showsOriginalResolution)
-        }
-    }
 
     private fun OutputStream.writeSceneGroupsBlock(
         groups: List<SceneGroup>,
@@ -359,286 +176,9 @@ class PurSceneCodec {
         writeIntLe(scene.defaultAlignment.ordinal)
     }
 
-    private fun PockRefScene.withDesktopMarkupOverlay(): PockRefScene {
-        val renderableStrokes = markupStrokes.filter { it.isRenderable }
-        val renderableTexts = markupTexts.filter { it.text.isNotBlank() }
-        if (renderableStrokes.isEmpty() && renderableTexts.isEmpty()) {
-            return copy(markupStrokes = emptyList(), markupTexts = emptyList())
-        }
-
-        val bounds = desktopMarkupBounds(renderableStrokes, renderableTexts)
-            ?: return copy(markupStrokes = emptyList(), markupTexts = emptyList())
-        val overlay = renderDesktopMarkupOverlay(renderableStrokes, renderableTexts, bounds)
-            ?: return copy(markupStrokes = emptyList(), markupTexts = emptyList())
-        val (minX, minY, maxX, maxY) = bounds
-        val overlayImage = SceneImage(
-            id = "pockref-markup-overlay",
-            name = "PockRef Markup",
-            mimeType = "image/png",
-            imageBytes = overlay.bytes,
-            intrinsicWidth = overlay.width,
-            intrinsicHeight = overlay.height,
-            center = Offset((minX + maxX) / 2f, (minY + maxY) / 2f),
-            displaySize = Size2D(maxOf(1f, maxX - minX), maxOf(1f, maxY - minY)),
-            zIndex = (images.maxOfOrNull { it.zIndex } ?: -1) + 1,
-        )
-        return copy(
-            images = images + overlayImage,
-            markupStrokes = emptyList(),
-            markupTexts = emptyList(),
-        )
-    }
-
-    private fun desktopMarkupBounds(
-        strokes: List<CanvasMarkupStroke>,
-        texts: List<CanvasMarkupText>,
-    ): List<Float>? {
-        var minX = Float.POSITIVE_INFINITY
-        var minY = Float.POSITIVE_INFINITY
-        var maxX = Float.NEGATIVE_INFINITY
-        var maxY = Float.NEGATIVE_INFINITY
-
-        fun include(x: Float, y: Float) {
-            minX = minOf(minX, x)
-            minY = minOf(minY, y)
-            maxX = maxOf(maxX, x)
-            maxY = maxOf(maxY, y)
-        }
-
-        strokes.forEach { stroke ->
-            val padding = stroke.lineWidth.coerceAtLeast(1f) * 2f
-            com.pockref.app.ui.markupPolylines(stroke).flatten().forEach { point ->
-                include(point.x - padding, point.y - padding)
-                include(point.x + padding, point.y + padding)
-            }
-        }
-        texts.forEach { text ->
-            com.pockref.app.ui.markupTextScreenBounds(text,Offset.Zero,Offset.Zero,1f)?.let {
-                include(it.left,it.top); include(it.right,it.bottom)
-            }
-        }
-
-        if (!minX.isFinite() || !minY.isFinite() || !maxX.isFinite() || !maxY.isFinite()) return null
-        if (maxX <= minX || maxY <= minY) return null
-        return listOf(minX, minY, maxX, maxY)
-    }
-
-    private fun renderDesktopMarkupOverlay(
-        strokes: List<CanvasMarkupStroke>,
-        texts: List<CanvasMarkupText>,
-        bounds: List<Float>,
-    ): DesktopMarkupOverlay? {
-        val (minX, minY, maxX, maxY) = bounds
-        val worldWidth = maxOf(1f, maxX - minX)
-        val worldHeight = maxOf(1f, maxY - minY)
-        val density = minOf(2f, DESKTOP_MARKUP_OVERLAY_MAX_SIDE / max(worldWidth, worldHeight))
-            .coerceAtMost(1f)
-            .coerceAtLeast(DESKTOP_MARKUP_OVERLAY_MIN_DENSITY)
-        val width = maxOf(1, ceil(worldWidth * density).toInt())
-        val height = maxOf(1, ceil(worldHeight * density).toInt())
-
-        return try {
-            val bitmap = createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            val factor = density
-            canvas.scale(factor,factor)
-            canvas.translate(-minX,-minY)
-            com.pockref.app.ui.SharedMarkupRenderer.draw(canvas,strokes,texts)
-            ByteArrayOutputStream().use { output ->
-                val compressed = bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
-                bitmap.recycle()
-                val bytes = output.toByteArray()
-                if (compressed && bytes.isNotEmpty()) {
-                    DesktopMarkupOverlay(bytes, width, height)
-                } else {
-                    DesktopMarkupOverlay(createTransparentPng(width, height), width, height)
-                }
-            }
-        } catch (_: Throwable) {
-            DesktopMarkupOverlay(createTransparentPng(width, height), width, height)
-        }
-    }
-
-    fun writeLegacyStreaming(scene: PockRefScene, output: OutputStream, workDir: File) {
-        writeLegacyStreaming(
-            scene = scene,
-            output = output,
-            workDir = workDir,
-            includePockRefExtensions = true,
-            includeSceneMetadata = true,
-            includeImageState = true,
-        )
-    }
-
-    private fun writeLegacyStreaming(
-        scene: PockRefScene,
-        output: OutputStream,
-        workDir: File,
-        includePockRefExtensions: Boolean,
-        includeSceneMetadata: Boolean,
-        includeImageState: Boolean,
-    ) {
-        val images = scene.images.sortedBy { it.zIndex }
-        workDir.mkdirs()
-        val tempFile = File.createTempFile("pockref_legacy_stream_", ".pur", workDir)
-        val imageRecords = mutableListOf<LegacyImageRecord>()
-
-        try {
-            RandomAccessFile(tempFile, "rw").use { raf ->
-                raf.channel.truncate(0)
-                raf.write(ByteArray(224))
-                val rafOutput = RandomAccessFileOutputStream(raf)
-                val bufferedOutput = java.io.BufferedOutputStream(rafOutput, 256 * 1024)
-
-                images.forEachIndexed { index, image ->
-                    val start = raf.filePointer
-                    writeLegacyImageBytesStreaming(
-                        image = image,
-                        output = bufferedOutput,
-                        allowWebp = includePockRefExtensions,
-                    )
-                    bufferedOutput.flush()
-                    val end = raf.filePointer
-                    val matrix = matrixForLegacy(image)
-                    imageRecords += LegacyImageRecord(
-                        start = start,
-                        end = end,
-                        transform = LegacyImageTransform(
-                            id = index,
-                            source = image.name,
-                            name = image.name,
-                            matrix = matrix,
-                            x = image.center.x.toDouble(),
-                            y = image.center.y.toDouble(),
-                            zLayer = image.zIndex.toDouble(),
-                            matrixBeforeCrop = LEGACY_IDENTITY_MATRIX,
-                            xCrop = -(image.intrinsicWidth / 2.0),
-                            yCrop = -(image.intrinsicHeight / 2.0),
-                            scaleCrop = 1.0,
-                            pointX = legacyDefaultPointX(image.intrinsicWidth),
-                            pointY = legacyDefaultPointY(image.intrinsicHeight),
-                            colorAdjust = image.colorAdjust,
-                        )
-                    )
-                }
-
-                imageRecords.forEach { record ->
-                    writeLegacyImageTransform(
-                        output = raf,
-                        transform = record.transform,
-                        includeColorAdjust = includePockRefExtensions,
-                    )
-                }
-
-                raf.writeStringUtf16Be(scene.name)
-                if (includeSceneMetadata) {
-                    raf.writeLegacySceneMetadata(
-                        scene = scene,
-                        images = images,
-                        includeImageState = includeImageState,
-                    )
-                }
-
-                val fileLength = raf.filePointer
-
-                imageRecords.forEach { record ->
-                    raf.writeIntBe(record.transform.id)
-                    raf.writeLongBe(record.start)
-                    raf.writeLongBe(record.end)
-                }
-
-                raf.write(LEGACY_BACKGROUND_TRAILER_MAGIC)
-                raf.writeLongBe(scene.backgroundColor.value.toLong())
-
-                patchLegacyHeader(raf, images, fileLength)
-            }
-
-            tempFile.inputStream().use { input ->
-                val bufferedInput = java.io.BufferedInputStream(input, 256 * 1024)
-                bufferedInput.copyTo(output, 256 * 1024)
-            }
-        } finally {
-            tempFile.delete()
-        }
-    }
-
-    private fun writeLegacyImageBytesStreaming(image: SceneImage, output: OutputStream, allowWebp: Boolean = true) {
-        val bytes = resolveImageBytes(image)
-        if (bytes.isEmpty()) error("No image data for ${image.name}")
-
-        val isPng = bytes.size >= PNG_SIGNATURE.size &&
-            bytes.copyOfRange(0, PNG_SIGNATURE.size).contentEquals(PNG_SIGNATURE)
-        val isJpeg = !isPng && bytes.size >= JPEG_SIGNATURE.size &&
-            bytes.copyOfRange(0, JPEG_SIGNATURE.size).contentEquals(JPEG_SIGNATURE)
-        val isGif = !isPng && !isJpeg && bytes.hasGifHeader()
-        val isWebp = !isPng && !isJpeg && !isGif && bytes.size >= 4 &&
-            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
-            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte()
-
-        if (isPng || isJpeg || isGif || (allowWebp && isWebp)) {
-            output.write(bytes)
-        } else {
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                ?: error("Unable to decode ${image.name}")
-            try {
-                require(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
-                    "Unable to encode ${image.name} as PNG"
-                }
-            } finally {
-                bitmap.recycle()
-            }
-        }
-    }
-
-    private fun openImageInputStream(image: SceneImage): InputStream {
-        return imageDecoder.openImageInputStream(image)
-            ?: error("No image data available for ${image.name}")
-    }
-
-    private fun patchLegacyHeader(raf: RandomAccessFile, images: List<SceneImage>, fileLength: Long) {
-        val canvas = legacyCanvasBounds(images)
-        raf.seek(0)
-        raf.writeIntBe(8)
-        raf.seek(4)
-        raf.write("1.10".toByteArray(Charsets.UTF_16BE))
-        raf.seek(12)
-        raf.writeShortBe(images.size)
-        raf.writeShortBe(images.size)
-        raf.writeLongBe(fileLength)
-        raf.writeIntBe(12)
-        raf.seek(40)
-        raf.writeIntBe(64)
-        raf.seek(108)
-        raf.writeIntBe(images.size)
-        raf.writeDoubleBe(canvas[0])
-        raf.writeDoubleBe(canvas[1])
-        raf.writeDoubleBe(canvas[2])
-        raf.writeDoubleBe(canvas[3])
-        raf.writeDoubleBe(1.0)
-        raf.seek(176)
-        raf.writeDoubleBe(1.0)
-        raf.seek(208)
-        raf.writeDoubleBe(1.0)
-        raf.writeIntBe(0)
-        raf.writeIntBe(0)
-
-        val md5 = MessageDigest.getInstance("MD5")
-        val buffer = ByteArray(65536)
-        raf.seek(108)
-        var remaining = raf.length() - 108
-        while (remaining > 0) {
-            val toRead = minOf(buffer.size.toLong(), remaining).toInt()
-            raf.readFully(buffer, 0, toRead)
-            md5.update(buffer, 0, toRead)
-            remaining -= toRead
-        }
-        val md5Hex = md5.digest().joinToString("") { "%02x".format(it) }
-        val md5Bytes = md5Hex.toByteArray(Charsets.UTF_16BE)
-        raf.seek(44)
-        raf.write(md5Bytes, 0, md5Bytes.size.coerceAtMost(64))
-    }
-
     private val purFileParser = PurFileParser()
+    private val retainedSceneSources = linkedSetOf<File>()
+    private var boundSourceFile: File? = null
 
     val imageDecoder = SceneImageDecoder(null /* cacheDir set lazily via initCacheDir */)
 
@@ -665,6 +205,7 @@ class PurSceneCodec {
             require(copiedBytes > 0L) { "Input stream produced 0 bytes" }
             val scene = readFromFile(tempFile)
             retained = scene.images.any { it.sourcePath == tempFile.absolutePath }
+            if (retained) retainedSceneSources.add(tempFile)
             return scene
         } finally {
             if (!retained) tempFile.delete()
@@ -673,11 +214,7 @@ class PurSceneCodec {
 
     @Synchronized
     fun readFromFile(file: File): PockRefScene {
-        // A V2 parse may have installed a rotated SQLite temp file as the
-        // previous scene's lazy source. It must not survive into the next
-        // open, especially when the next file is a legacy PUR.
-        purFileParser.release()
-        imageDecoder.release()
+        release()
         val raf = RandomAccessFile(file, "r")
         try {
             val fileLen = raf.length()
@@ -749,6 +286,9 @@ class PurSceneCodec {
                 val hexDump = header.take(32).joinToString(" ") { "%02x".format(it) }
                 error("Unsupported file header: $hexDump (file size: $fileLen bytes)")
             }
+        } catch (error: Throwable) {
+            release()
+            throw error
         } finally {
             raf.close()
         }
@@ -774,19 +314,27 @@ class PurSceneCodec {
         } else {
             parserSource ?: originalFile
         }
-        purFileParser.bindSourceFile(source)
-        imageDecoder.setSourceFile(source)
-        return scene.copy(images = scene.images.map { image ->
-            val referenced = if (parserSource != null && image.sourcePath == parserSource.absolutePath) {
-                image.copy(sourcePath = source.absolutePath)
-            } else {
-                ImageSourceReader.bind(image, source)
-            }
-            // Resolve range validation while the origin is known. The source is
-            // authoritative from this point, regardless of later parser bindings.
-            if (referenced.sourcePath != null) ImageSourceReader.open(referenced)?.close()
-            referenced
-        })
+        try {
+            purFileParser.bindSourceFile(source)
+            imageDecoder.setSourceFile(source)
+            boundSourceFile = source
+            val boundScene = scene.copy(images = scene.images.map { image ->
+                val referenced = if (parserSource != null && image.sourcePath == parserSource.absolutePath) {
+                    image.copy(sourcePath = source.absolutePath)
+                } else {
+                    ImageSourceReader.bind(image, source)
+                }
+                // Validate before publishing any references to the retained blob.
+                if (referenced.sourcePath != null) ImageSourceReader.open(referenced)?.close()
+                referenced
+            })
+            if (source != parserSource && source != originalFile) retainedSceneSources.add(source)
+            return boundScene
+        } catch (error: Throwable) {
+            release()
+            if (source != parserSource && source != originalFile) source.delete()
+            throw error
+        }
     }
 
     private fun readAllBytes(raf: RandomAccessFile, fileLen: Long): ByteArray {
@@ -2029,115 +1577,6 @@ class PurSceneCodec {
         return Math.toDegrees(atan2(matrix[2], matrix[0])).toFloat()
     }
 
-    @androidx.annotation.VisibleForTesting
-    internal fun matrixForLegacyForTest(image: SceneImage): List<Double> =
-        matrixForLegacy(image)
-
-    private fun matrixForLegacy(image: SceneImage): List<Double> {
-        val baseScaleX = image.displaySize.width * image.scale / image.intrinsicWidth.toFloat().coerceAtLeast(1f)
-        val baseScaleY = image.displaySize.height * image.scale / image.intrinsicHeight.toFloat().coerceAtLeast(1f)
-        val theta = Math.toRadians(image.rotationDegrees.toDouble())
-        val cosTheta = cos(theta)
-        val sinTheta = sin(theta)
-        val flipX = if (image.flipX) -1.0 else 1.0
-        val flipY = if (image.flipY) -1.0 else 1.0
-        return listOf(
-            baseScaleX.toDouble() * cosTheta * flipX,
-            -baseScaleY.toDouble() * sinTheta * flipY,
-            baseScaleX.toDouble() * sinTheta * flipX,
-            baseScaleY.toDouble() * cosTheta * flipY,
-        )
-    }
-
-    private fun legacyCanvasBounds(images: List<SceneImage>): List<Double> {
-        if (images.isEmpty()) return listOf(-10000.0, -10000.0, 10000.0, 10000.0)
-        val left = images.minOf { it.center.x - (it.displaySize.width * it.scale) / 2f }.toDouble() - 1000.0
-        val top = images.minOf { it.center.y - (it.displaySize.height * it.scale) / 2f }.toDouble() - 1000.0
-        val right = images.maxOf { it.center.x + (it.displaySize.width * it.scale) / 2f }.toDouble() + 1000.0
-        val bottom = images.maxOf { it.center.y + (it.displaySize.height * it.scale) / 2f }.toDouble() + 1000.0
-        return listOf(left, top, right, bottom)
-    }
-
-    private fun legacyDefaultPointX(width: Int): List<Double> {
-        val halfWidth = width / 2.0
-        return listOf(-halfWidth, halfWidth, halfWidth, -halfWidth, -halfWidth)
-    }
-
-    private fun legacyDefaultPointY(height: Int): List<Double> {
-        val halfHeight = height / 2.0
-        return listOf(-halfHeight, -halfHeight, halfHeight, halfHeight, -halfHeight)
-    }
-
-    private fun writeLegacyImageTransform(output: ByteArrayOutputStream, transform: LegacyImageTransform) {
-        val transformEnd = output.size()
-        output.writeLongBe(0L)
-        output.writeIntBe(34)
-        output.write("GraphicsImageItem".toByteArray(Charsets.UTF_16BE))
-        output.writeStringUtf16Be(transform.source)
-        output.writeStringUtf16Be(transform.name)
-        output.writeDoubleBe(1.0)
-        output.writeLegacyMatrix(transform.matrix)
-        output.writeDoubleBe(transform.x)
-        output.writeDoubleBe(transform.y)
-        output.writeDoubleBe(1.0)
-        output.writeIntBe(transform.id)
-        output.writeDoubleBe(transform.zLayer)
-        output.writeLegacyMatrix(transform.matrixBeforeCrop)
-        output.writeDoubleBe(transform.xCrop)
-        output.writeDoubleBe(transform.yCrop)
-        output.writeDoubleBe(transform.scaleCrop)
-        output.writeIntBe(transform.pointX.size)
-        transform.pointX.indices.forEach { index ->
-            output.writeIntBe(if (index == 0) 0 else 1)
-            output.writeDoubleBe(transform.pointX[index])
-            output.writeDoubleBe(transform.pointY[index])
-        }
-        // colorAdjust is not in the original desktop .pur format but is a
-        // real user-tweakable field on SceneImage (brightness / contrast /
-        // saturation). We append it just before the trailer bytes; readers
-        // skip over the unknown bytes via the endAddress stored at the start
-        // of each transform block, so legacy desktop readers ignore it
-        // cleanly while Android rehydrates it.
-        //
-        // The 4-byte COLOR_ADJUST_SENTINEL ("PRCA" — PockRef
-        // ColorAdjust) before the three doubles lets the reader distinguish
-        // an Android-written transform from a desktop file: desktop's last
-        // 25 bytes are a writeDoubleBe(0.0) + writeIntBe(1) + write(0) +
-        // writeLongBe(-1L) + writeIntBe(0) trailer, and the first 4 of
-        // those (the 0.0 double) will never match 0x50524341, so the
-        // reader falls back to ColorAdjust() instead of deserialising
-        // misaligned brightness / contrast / saturation doubles that
-        // could yield saturation = -1 and turn the image grayscale.
-        output.writeIntBe(COLOR_ADJUST_SENTINEL)
-        output.writeDoubleBe(transform.colorAdjust.brightness.toDouble())
-        output.writeDoubleBe(transform.colorAdjust.contrast.toDouble())
-        output.writeDoubleBe(transform.colorAdjust.saturation.toDouble())
-        output.writeDoubleBe(0.0)
-        output.writeIntBe(1)
-        output.write(0)
-        output.writeLongBe(-1L)
-        output.writeIntBe(0)
-        val end = output.size()
-        val bytes = output.toByteArray()
-        ByteBuffer.wrap(bytes, transformEnd, 8).order(ByteOrder.BIG_ENDIAN).putLong(end.toLong())
-        output.reset()
-        output.write(bytes)
-    }
-
-    private fun ByteArrayOutputStream.writeLegacyMatrix(matrix: List<Double>) {
-        writeDoubleBe(matrix[0])
-        writeDoubleBe(matrix[1])
-        writeDoubleBe(0.0)
-        writeDoubleBe(matrix[2])
-        writeDoubleBe(matrix[3])
-        writeDoubleBe(0.0)
-    }
-
-    private fun ensurePngBytes(bytes: ByteArray): ByteArray {
-        if (bytes.copyOfRange(0, minOf(bytes.size, 8)).contentEquals(PNG_SIGNATURE)) return bytes
-        return bytes
-    }
-
 
 
     private fun decodeUtf16Be(bytes: ByteArray): String {
@@ -2271,35 +1710,8 @@ class PurSceneCodec {
         write(if (value) 1 else 0)
     }
 
-    private fun OutputStream.writeDoubleBe(value: Double) {
-        write(ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putDouble(value).array())
-    }
-
-    private fun OutputStream.writeShortBe(value: Int) {
-        write(ByteBuffer.allocate(2).order(ByteOrder.BIG_ENDIAN).putShort(value.toShort()).array())
-    }
-
-    private fun OutputStream.writeStringUtf16Be(value: String) {
-        val bytes = value.toByteArray(Charsets.UTF_16BE)
-        writeIntBe(bytes.size)
-        write(bytes)
-    }
-
-    private fun OutputStream.writeLegacyMatrix(matrix: List<Double>) {
-        writeDoubleBe(matrix[0])
-        writeDoubleBe(matrix[1])
-        writeDoubleBe(0.0)
-        writeDoubleBe(matrix[2])
-        writeDoubleBe(matrix[3])
-        writeDoubleBe(0.0)
-    }
-
     private fun OutputStream.writeIntBe(value: Int) {
         write(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(value).array())
-    }
-
-    private fun OutputStream.writeLongBe(value: Long) {
-        write(ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(value).array())
     }
 
     companion object {
@@ -2307,9 +1719,6 @@ class PurSceneCodec {
         private const val CUSTOM_SCENE_VERSION = 7
         private const val HEADER_MIN_SIZE = 0x6C
         private const val EMBEDDED_IMAGE_FALLBACK_MAX_BYTES = 64L * 1024L * 1024L
-        private const val DESKTOP_MARKUP_OVERLAY_MAX_SIDE = 4096f
-        private const val DESKTOP_MARKUP_OVERLAY_MIN_DENSITY = 0.1f
-
         // Scene-level metadata payload size (spacingX + spacingY + alignment).
         private const val SCENE_METADATA_PAYLOAD_SIZE = 8 + 8 + 4
         private const val LEGACY_BACKGROUND_TRAILER_SIZE = 4 + 8
@@ -2322,13 +1731,6 @@ class PurSceneCodec {
         private val ORIGINAL_RESOLUTION_MAGIC = byteArrayOf('H'.code.toByte(), 'D'.code.toByte(), '0'.code.toByte(), '1'.code.toByte())
         private val IMAGE_STATE_MAGIC = byteArrayOf('I'.code.toByte(), 'M'.code.toByte(), 'S'.code.toByte(), '1'.code.toByte())
         private val SCENE_GROUPS_MAGIC = byteArrayOf('G'.code.toByte(), 'R'.code.toByte(), 'P'.code.toByte(), '1'.code.toByte())
-        private val LEGACY_IDENTITY_MATRIX = listOf(1.0, 0.0, 0.0, 1.0)
-        // ASCII "PRCA" (PockRef ColorAdjust) in big-endian is
-        // declared at file scope (above the class) so the top-level
-        // writeLegacyImageTransform(RandomAccessFile) overload can
-        // also emit the sentinel. The class-internal readers and the
-        // ByteArrayOutputStream writer both reference the same
-        // file-level const.
         private val PNG_SIGNATURE = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
         private val PNG_FOOTER = byteArrayOf(0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE.toByte(), 0x42, 0x60, 0x82.toByte())
         private val JPEG_SIGNATURE = byteArrayOf(0xFF.toByte(), 0xD8.toByte())
@@ -2358,6 +1760,19 @@ class PurSceneCodec {
     fun release() {
         imageDecoder.release()
         purFileParser.release()
+        boundSourceFile = null
+    }
+
+    /** Releases codec-owned backing files after callers have copied their image sources elsewhere. */
+    @Synchronized
+    fun releaseSceneSources(scene: PockRefScene, retainedScene: PockRefScene? = null) {
+        val referencedPaths = scene.images.mapNotNullTo(hashSetOf()) { it.sourcePath }
+        retainedScene?.images?.forEach { image -> image.sourcePath?.let(referencedPaths::remove) }
+        val released = retainedSceneSources.filter { it.absolutePath in referencedPaths }
+        if (boundSourceFile?.let(released::contains) == true) release()
+        released.forEach { source ->
+            if (source.delete() || !source.exists()) retainedSceneSources.remove(source)
+        }
     }
 }
 
@@ -2383,24 +1798,6 @@ private data class LegacyImageTransform(
     val pointY: List<Double>,
     val colorAdjust: com.pockref.app.model.ColorAdjust = com.pockref.app.model.ColorAdjust(),
 )
-
-private data class LegacyImageRecord(
-    val start: Long,
-    val end: Long,
-    val transform: LegacyImageTransform,
-)
-
-private class RandomAccessFileOutputStream(
-    private val raf: RandomAccessFile,
-) : OutputStream() {
-    override fun write(b: Int) {
-        raf.write(b)
-    }
-
-    override fun write(b: ByteArray, off: Int, len: Int) {
-        raf.write(b, off, len)
-    }
-}
 
 private fun ByteArray.indexOfSubArray(pattern: ByteArray, fromIndex: Int = 0): Int? {
     if (pattern.isEmpty() || size < pattern.size) return null
@@ -2465,86 +1862,3 @@ private fun readLegacyMatrix(bytes: ByteArray, index: Int): List<Double> = listO
 
 private fun ByteArray.hasPrefix(prefix: ByteArray): Boolean =
     size >= prefix.size && copyOfRange(0, prefix.size).contentEquals(prefix)
-
-private fun RandomAccessFile.writeIntBe(value: Int) {
-    write(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(value).array())
-}
-
-private fun RandomAccessFile.writeLongBe(value: Long) {
-    write(ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(value).array())
-}
-
-private fun RandomAccessFile.writeDoubleBe(value: Double) {
-    write(ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putDouble(value).array())
-}
-
-private fun RandomAccessFile.writeShortBe(value: Int) {
-    write(ByteBuffer.allocate(2).order(ByteOrder.BIG_ENDIAN).putShort(value.toShort()).array())
-}
-
-private fun RandomAccessFile.writeStringUtf16Be(value: String) {
-    val bytes = value.toByteArray(Charsets.UTF_16BE)
-    writeIntBe(bytes.size)
-    write(bytes)
-}
-
-private fun RandomAccessFile.writeLegacyMatrix(matrix: List<Double>) {
-    writeDoubleBe(matrix[0])
-    writeDoubleBe(matrix[1])
-    writeDoubleBe(0.0)
-    writeDoubleBe(matrix[2])
-    writeDoubleBe(matrix[3])
-    writeDoubleBe(0.0)
-}
-
-private fun writeLegacyImageTransform(output: RandomAccessFile, transform: LegacyImageTransform) {
-    writeLegacyImageTransform(output, transform, includeColorAdjust = true)
-}
-
-private fun writeLegacyImageTransform(
-    output: RandomAccessFile,
-    transform: LegacyImageTransform,
-    includeColorAdjust: Boolean,
-) {
-    val transformEnd = output.filePointer
-    output.writeLongBe(0L)
-    output.writeIntBe(34)
-    output.write("GraphicsImageItem".toByteArray(Charsets.UTF_16BE))
-    output.writeStringUtf16Be(transform.source)
-    output.writeStringUtf16Be(transform.name)
-    output.writeDoubleBe(1.0)
-    output.writeLegacyMatrix(transform.matrix)
-    output.writeDoubleBe(transform.x)
-    output.writeDoubleBe(transform.y)
-    output.writeDoubleBe(1.0)
-    output.writeIntBe(transform.id)
-    output.writeDoubleBe(transform.zLayer)
-    output.writeLegacyMatrix(transform.matrixBeforeCrop)
-    output.writeDoubleBe(transform.xCrop)
-    output.writeDoubleBe(transform.yCrop)
-    output.writeDoubleBe(transform.scaleCrop)
-    output.writeIntBe(transform.pointX.size)
-    transform.pointX.indices.forEach { index ->
-        output.writeIntBe(if (index == 0) 0 else 1)
-        output.writeDoubleBe(transform.pointX[index])
-        output.writeDoubleBe(transform.pointY[index])
-    }
-    if (includeColorAdjust) {
-        // colorAdjust is a PockRef-only legacy extension. Desktop PureRef
-        // 2.1.x aborts on files that carry it, so the strict desktop writer
-        // omits this block and writes only the original trailer below.
-        output.writeIntBe(COLOR_ADJUST_SENTINEL)
-        output.writeDoubleBe(transform.colorAdjust.brightness.toDouble())
-        output.writeDoubleBe(transform.colorAdjust.contrast.toDouble())
-        output.writeDoubleBe(transform.colorAdjust.saturation.toDouble())
-    }
-    output.writeDoubleBe(0.0)
-    output.writeIntBe(1)
-    output.write(0)
-    output.writeLongBe(-1L)
-    output.writeIntBe(0)
-    val end = output.filePointer
-    output.seek(transformEnd)
-    output.writeLongBe(end)
-    output.seek(end)
-}

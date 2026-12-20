@@ -620,8 +620,7 @@ data class PockRefScene(
      * Default horizontal / vertical spacing (in scene units) used by
      * auto-layout. The desktop .pur format does not standardize a
      * "spacing" field; this is a PockRef-Android extension stored in the
-     * scene-level metadata block written by [writeLegacyStreaming] /
-     * [readLegacyPurScene]. Defaults are 8 scene units.
+     * scene-level metadata block. Defaults are 8 scene units.
      */
     val defaultSpacing: Size2D = Size2D(8f, 8f),
     /**
@@ -945,7 +944,7 @@ data class PockRefUiState(
     /**
      * Scene-level default spacing (horizontal / vertical, in scene
      * units) used by auto-layout. Persisted as part of the scene-level
-     * metadata block by [writeLegacyStreaming] / [readLegacyPurScene].
+     * metadata block in the legacy scene format.
      */
     val sceneDefaultSpacing: Size2D = Size2D(8f, 8f),
     /**

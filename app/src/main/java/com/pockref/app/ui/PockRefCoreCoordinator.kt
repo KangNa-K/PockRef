@@ -4,7 +4,6 @@ import android.app.Application
 import android.os.Handler
 import android.os.Looper
 import android.view.Choreographer
-import com.pockref.app.core.CoreMode
 import com.pockref.app.core.CoreRuntime
 import com.pockref.app.core.SceneJsonMapper
 import com.pockref.app.model.PockRefScene
@@ -46,7 +45,6 @@ internal class PockRefCoreCoordinator(private val viewModel: PockRefViewModel) :
     }
 
     fun start() {
-        if (runtime.mode == CoreMode.KOTLIN) return
         runtime.setSourceCompactionListener {
             viewModel.viewModelScope.launch {
                 flush()
@@ -71,11 +69,6 @@ internal class PockRefCoreCoordinator(private val viewModel: PockRefViewModel) :
     }
 
     fun flush() {
-        if (runtime.mode == CoreMode.KOTLIN) {
-            projectedState = viewModel._uiState.value
-            clearGestureCommands()
-            return
-        }
         if (framePending) {
             Choreographer.getInstance().removeFrameCallback(frameCallback)
             framePending = false
@@ -174,7 +167,6 @@ internal class PockRefCoreCoordinator(private val viewModel: PockRefViewModel) :
 
     /** Samples are accumulated on Main and submitted once at the next frame. */
     fun queueGesture(before: PockRefUiState, after: PockRefUiState, command: JSONObject?) {
-        if (runtime.mode == CoreMode.KOTLIN) return
         val baseline = gestureTarget ?: projectedState
         if (command == null || !samePersistentState(baseline, before)) {
             semanticGestureFrame = false
@@ -192,17 +184,12 @@ internal class PockRefCoreCoordinator(private val viewModel: PockRefViewModel) :
     }
 
     fun apply(before: PockRefUiState, after: PockRefUiState, command: JSONObject? = null): PockRefUiState {
-        if (runtime.mode == CoreMode.KOTLIN) return after
         flush()
-        val native = if (command != null && runtime.mode == CoreMode.SHADOW) {
-            runtime.execute(before.toScene(), command, after.toScene())
-        } else null
-        val scene = native ?: runtime.afterAction(before.toScene(), after.toScene(), gestureActive = false)
+        val scene = runtime.afterAction(before.toScene(), after.toScene(), gestureActive = false)
         return after.withCoreScene(scene).also { projectedState = it }
     }
 
     fun execute(state: PockRefUiState, command: JSONObject): PockRefUiState? {
-        if (runtime.mode == CoreMode.KOTLIN) return null
         flush()
         return runtime.execute(state.toScene(), command)?.let { scene ->
             state.withCoreScene(scene).also { projectedState = it }
@@ -210,23 +197,16 @@ internal class PockRefCoreCoordinator(private val viewModel: PockRefViewModel) :
     }
 
     fun beginGesture() {
-        if (runtime.mode == CoreMode.KOTLIN) return
         flush()
         runtime.beginGesture(viewModel._uiState.value.toScene())
     }
 
     fun endGesture() {
-        if (runtime.mode == CoreMode.KOTLIN) return
         flush()
         runtime.endGesture()
     }
 
     fun reset(source: PockRefScene? = null) {
-        if (runtime.mode == CoreMode.KOTLIN) {
-            projectedState = viewModel._uiState.value
-            clearGestureCommands()
-            return
-        }
         discardQueuedFrames()
         clearGestureCommands()
         projectedState = viewModel._uiState.value
@@ -249,10 +229,8 @@ internal class PockRefCoreCoordinator(private val viewModel: PockRefViewModel) :
         framePending = false
         clearGestureCommands()
         synchronized(frameLock) { pendingFrame = null }
-        if (runtime.mode != CoreMode.KOTLIN) {
-            awaitFrameWorker()
-            completedFrames.clear()
-        }
+        awaitFrameWorker()
+        completedFrames.clear()
         frameExecutor.shutdown()
         runtime.close()
     }

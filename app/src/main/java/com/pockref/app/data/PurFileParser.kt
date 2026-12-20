@@ -84,7 +84,7 @@ class PurFileParser {
 
     // RAF for the currently-open .pur file. Set by [bindSourceFile]
     // after parseFromFile succeeds. Used by [readImageBytes] and
-    // [openImageInputStream] for lazy decoding.
+    // for lazy image-byte access.
     @Volatile
     private var dbFile: RandomAccessFile? = null
 
@@ -147,14 +147,6 @@ class PurFileParser {
             Log.w(TAG, "Failed to read image bytes from file", e)
             null
         }
-    }
-
-    fun openImageInputStream(imageByteOffset: Int, imageByteLength: Int): InputStream? {
-        if (imageByteOffset < 0 || imageByteLength <= 0) return null
-        dbFile?.let { file ->
-            return RandomAccessFileRegionInputStream(file, imageByteOffset.toLong(), imageByteLength.toLong())
-        }
-        return null
     }
 
     // ── Decode methods removed ─────────────────────────────────
@@ -371,11 +363,13 @@ class PurFileParser {
                 db.close()
             }
         } catch (error: Throwable) {
-            dbTempFile = null
-            try { dbFile.delete() } catch (_: Exception) {}
             imageTempFile = null
             try { imageFile?.delete() } catch (_: Exception) {}
             throw error
+        } finally {
+            // The image blob contains every published byte range. SQLite is only
+            // needed while parsing and can otherwise duplicate an entire scene.
+            if (dbFile.delete() || !dbFile.exists()) dbTempFile = null
         }
     }
 

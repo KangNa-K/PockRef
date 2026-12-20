@@ -26,7 +26,7 @@ class CoreTileCacheTest {
 
     @Test fun repeatedRequestsCoalesceAndCancelledCompletionIsRejected() {
         val diagnostics = mutableListOf<String>()
-        CoreTileCache(CoreMode.RUST) { message, _ -> diagnostics.add(message) }.use { cache ->
+        CoreTileCache() { message, _ -> diagnostics.add(message) }.use { cache ->
             val tile = request(0)
             val first = cache.prepare("source-a", listOf(tile), emptySet()) { }
             assertEquals(1, first.size)
@@ -42,7 +42,7 @@ class CoreTileCacheTest {
     }
 
     @Test fun sourceReplacementRejectsOldLeaseAndNativeBudgetEvictsHostHandles() {
-        CoreTileCache(CoreMode.RUST) { message, error -> throw AssertionError(message, error) }.use { cache ->
+        CoreTileCache() { message, error -> throw AssertionError(message, error) }.use { cache ->
             val firstTile = request(0)
             val old = cache.prepare("source-a", listOf(firstTile), emptySet()) { }.single()
             val current = cache.prepare("source-b", listOf(firstTile), emptySet()) { }.single()
@@ -57,21 +57,6 @@ class CoreTileCacheTest {
         }
     }
 
-    @Test fun kotlinAndShadowKeepExistingHostCacheBehavior() {
-        for (mode in listOf(CoreMode.KOTLIN, CoreMode.SHADOW)) {
-            CoreTileCache(mode) { _, _ -> }.use { cache ->
-                val first = request(0)
-                val next = request(1)
-                val work = cache.prepare("source", listOf(first, next), setOf(first.key)) { }
-                assertFalse(cache.active)
-                assertEquals(listOf(next), work.map { it.request })
-                assertEquals(null, work.single().lease)
-                assertTrue(cache.complete(work.single(), 1) { })
-                cache.finish(work)
-            }
-        }
-    }
-
     @Test fun concurrentRefreshTriggersCancelObsoleteWorkWithoutOverlap() = runBlocking {
         withTimeout(5_000L) {
             val queue = CoreTileRefreshQueue()
@@ -83,7 +68,7 @@ class CoreTileCacheTest {
             var active = 0
             var maxActive = 0
             var oldWork = emptyList<CoreTileCache.Work>()
-            CoreTileCache(CoreMode.RUST) { message, error -> throw AssertionError(message, error) }.use { cache ->
+            CoreTileCache() { message, error -> throw AssertionError(message, error) }.use { cache ->
                 val worker = launch(start = CoroutineStart.UNDISPATCHED) {
                     queue.consume {
                         passes++
@@ -153,7 +138,7 @@ class CoreTileCacheTest {
             var column = 0
             var passes = 0
             var oldWork = emptyList<CoreTileCache.Work>()
-            CoreTileCache(CoreMode.RUST) { message, error -> throw AssertionError(message, error) }.use { cache ->
+            CoreTileCache() { message, error -> throw AssertionError(message, error) }.use { cache ->
                 val worker = launch(start = CoroutineStart.UNDISPATCHED) {
                     queue.consume {
                         passes++
@@ -206,7 +191,7 @@ class CoreTileCacheTest {
     }
 
     @Test fun priorityPrefixStaysWithinNativeByteBudget() {
-        CoreTileCache(CoreMode.RUST) { message, error -> throw AssertionError(message, error) }.use { cache ->
+        CoreTileCache() { message, error -> throw AssertionError(message, error) }.use { cache ->
             val requests = (0 until 32).map(::request)
             val evicted = mutableListOf<ImageTileKey>()
             val work = cache.prepare("source", requests, emptySet(), evicted::add)
@@ -223,7 +208,7 @@ class CoreTileCacheTest {
     }
 
     @Test fun actualAllocationCannotEvictHigherPriorityTiles() {
-        CoreTileCache(CoreMode.RUST) { message, error -> throw AssertionError(message, error) }.use { cache ->
+        CoreTileCache() { message, error -> throw AssertionError(message, error) }.use { cache ->
             val requests = listOf(request(0), request(1))
             val evicted = mutableListOf<ImageTileKey>()
             val work = cache.prepare("source", requests, emptySet(), evicted::add)
@@ -235,7 +220,7 @@ class CoreTileCacheTest {
     }
 
     @Test fun lateHigherPriorityCompletionEvictsLowerPriorityResident() {
-        CoreTileCache(CoreMode.RUST) { message, error -> throw AssertionError(message, error) }.use { cache ->
+        CoreTileCache() { message, error -> throw AssertionError(message, error) }.use { cache ->
             val requests = listOf(request(0), request(1))
             val evicted = mutableListOf<ImageTileKey>()
             val work = cache.prepare("source", requests, emptySet(), evicted::add)
@@ -247,7 +232,7 @@ class CoreTileCacheTest {
     }
 
     @Test fun largerAllocationPreservesEarlierResidentPriority() {
-        CoreTileCache(CoreMode.RUST, nativeBudgetBytes = 12L * 1024 * 1024) { message, error ->
+        CoreTileCache(nativeBudgetBytes = 12L * 1024 * 1024) { message, error ->
             throw AssertionError(message, error)
         }.use { cache ->
             val evicted = mutableListOf<ImageTileKey>()
@@ -265,28 +250,26 @@ class CoreTileCacheTest {
         }
     }
 
-    @Test fun sourceReplacementResetAndCloseRejectOldCompletionsInEveryMode() {
-        for (mode in listOf(CoreMode.KOTLIN, CoreMode.SHADOW, CoreMode.RUST)) {
-            val cache = CoreTileCache(mode) { message, error -> throw AssertionError(message, error) }
-            try {
-                val oldSource = cache.prepare("source-a", listOf(request(0)), emptySet()) { }.single()
-                val replaced = cache.prepare("source-b", listOf(request(0)), emptySet()) { }.single()
-                assertFalse(cache.complete(oldSource, 4L * 1024 * 1024) { })
-                cache.finish(listOf(oldSource))
-                assertTrue(cache.complete(replaced, 4L * 1024 * 1024) { })
-                val beforeReset = cache.prepare("source-b", listOf(request(1)), emptySet()) { }.single()
-                cache.reset()
-                val current = cache.prepare("source-b", listOf(request(1)), emptySet()) { }.single()
-                assertFalse(cache.complete(beforeReset, 4L * 1024 * 1024) { })
-                cache.finish(listOf(beforeReset))
-                assertTrue(cache.complete(current, 4L * 1024 * 1024) { })
-                val pending = cache.prepare("source-b", listOf(request(2)), emptySet()) { }.single()
-                cache.close()
-                assertFalse(cache.complete(pending, 4L * 1024 * 1024) { })
-                assertTrue(cache.prepare("source-b", listOf(request(0)), emptySet()) { }.isEmpty())
-            } finally {
-                cache.close()
-            }
+    @Test fun sourceReplacementResetAndCloseRejectOldCompletions() {
+        val cache = CoreTileCache { message, error -> throw AssertionError(message, error) }
+        try {
+            val oldSource = cache.prepare("source-a", listOf(request(0)), emptySet()) { }.single()
+            val replaced = cache.prepare("source-b", listOf(request(0)), emptySet()) { }.single()
+            assertFalse(cache.complete(oldSource, 4L * 1024 * 1024) { })
+            cache.finish(listOf(oldSource))
+            assertTrue(cache.complete(replaced, 4L * 1024 * 1024) { })
+            val beforeReset = cache.prepare("source-b", listOf(request(1)), emptySet()) { }.single()
+            cache.reset()
+            val current = cache.prepare("source-b", listOf(request(1)), emptySet()) { }.single()
+            assertFalse(cache.complete(beforeReset, 4L * 1024 * 1024) { })
+            cache.finish(listOf(beforeReset))
+            assertTrue(cache.complete(current, 4L * 1024 * 1024) { })
+            val pending = cache.prepare("source-b", listOf(request(2)), emptySet()) { }.single()
+            cache.close()
+            assertFalse(cache.complete(pending, 4L * 1024 * 1024) { })
+            assertTrue(cache.prepare("source-b", listOf(request(0)), emptySet()) { }.isEmpty())
+        } finally {
+            cache.close()
         }
     }
 }

@@ -282,7 +282,7 @@ internal fun imagesBounds(images: List<SceneImage>): android.graphics.RectF? {
     return android.graphics.RectF(minX, minY, maxX, maxY)
 }
 
-/** Existing Android alignment arithmetic shared by fallback and SHADOW. */
+/** Existing Android alignment arithmetic used when the Rust query fails. */
 internal fun alignImagesForBatch(selected: List<SceneImage>, mode: AlignMode, gap: Float): List<SceneImage> = when (mode) {
         AlignMode.ALIGN_WIDTH -> {
             // V12: align by rotated-AABB width, not by
@@ -416,7 +416,7 @@ internal fun alignImagesForBatch(selected: List<SceneImage>, mode: AlignMode, ga
         AlignMode.ALIGN_BOTTOM -> alignEdgeAndPackWithoutOverlap(selected, mode, gap)
     }
 
-/** Kotlin reference used by SHADOW and by the native-error fallback. */
+/** Kotlin reference used by the native-error fallback. */
 internal fun layoutImagesInViewport(
     images: List<SceneImage>, vpW: Float, vpH: Float, existingBottom: Float?,
 ): List<SceneImage> {
@@ -600,7 +600,7 @@ internal fun layoutSelectedGroupMembers(state: PockRefUiState, geometry: CoreGeo
 
 class PockRefViewModelBatch(private val mainVm: PockRefViewModel) {
     private val coreGeometry by lazy {
-        CoreGeometry(mainVm.coreCoordinator.runtime.mode, mainVm::recordCoreDiagnostic)
+        CoreGeometry(report = mainVm::recordCoreDiagnostic)
     }
 
 

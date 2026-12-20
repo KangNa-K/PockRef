@@ -39,8 +39,8 @@ class CoreGeometryTest {
         image("tiny", 1f, 1f, 0f, 0.3f, 3),
     )
 
-    private fun geometry(mode: CoreMode, diagnostics: MutableList<String> = mutableListOf()) =
-        CoreGeometry(mode) { message, error -> diagnostics += "$message ${error?.message.orEmpty()}" }
+    private fun geometry(diagnostics: MutableList<String> = mutableListOf()) =
+        CoreGeometry { message, error -> diagnostics += "$message ${error?.message.orEmpty()}" }
 
     private fun assertPoseEquals(expected: List<SceneImage>, actual: List<SceneImage>) {
         assertEquals(expected.map { it.id }, actual.map { it.id })
@@ -61,12 +61,10 @@ class CoreGeometryTest {
         val diagnostics = mutableListOf<String>()
         for (mode in AlignMode.entries) {
             val expected = alignImagesForBatch(images, mode, 15f)
-            val result = geometry(CoreMode.RUST, diagnostics).align(images, mode, 15f) {
+            val result = geometry(diagnostics).align(images, mode, 15f) {
                 error("RUST unexpectedly used Kotlin alignment fallback")
             }
             assertPoseEquals(expected, result)
-            val shadow = geometry(CoreMode.SHADOW, diagnostics).align(images, mode, 15f) { expected }
-            assertSame(expected, shadow)
         }
         assertTrue(diagnostics.toString(), diagnostics.isEmpty())
     }
@@ -75,7 +73,7 @@ class CoreGeometryTest {
         val images = listOf(image("b", 40f, 20f), image("a", 40f, 20f))
         for (mode in AlignMode.entries.take(4)) {
             assertPoseEquals(alignImagesForBatch(images, mode, 15f),
-                geometry(CoreMode.RUST).align(images, mode, 15f) { error("Native align failed") })
+                geometry().align(images, mode, 15f) { error("Native align failed") })
         }
     }
 
@@ -84,7 +82,7 @@ class CoreGeometryTest {
         val diagnostics = mutableListOf<String>()
         for (width in listOf(1f, 100f, 500f, 2000f)) for (gap in listOf(-2f, 0f, 2f, 16f)) {
             val expected = layoutGroupMembersForDrag(images, width, gap)
-            assertPoseEquals(expected, geometry(CoreMode.RUST, diagnostics).rowPack(images, width, gap) {
+            assertPoseEquals(expected, geometry(diagnostics).rowPack(images, width, gap) {
                 error("RUST unexpectedly used Kotlin row-pack fallback")
             })
         }
@@ -97,11 +95,9 @@ class CoreGeometryTest {
         for (images in cases) for (size in listOf(Size2D(800f,600f), Size2D(300f,1000f))) {
             for (bottom in listOf(null, 250f)) {
                 val expected = layoutImagesInViewport(images, size.width, size.height, bottom)
-                assertPoseEquals(expected, geometry(CoreMode.RUST, diagnostics).autoLayout(images, size.width, size.height, bottom) {
+                assertPoseEquals(expected, geometry(diagnostics).autoLayout(images, size.width, size.height, bottom) {
                     error("RUST unexpectedly used Kotlin auto-layout fallback")
                 })
-                val shadow = geometry(CoreMode.SHADOW, diagnostics).autoLayout(images, size.width, size.height, bottom) { expected }
-                assertSame(expected, shadow)
             }
         }
         assertTrue(diagnostics.toString(), diagnostics.isEmpty())
@@ -120,7 +116,7 @@ class CoreGeometryTest {
         val diagnostics = mutableListOf<String>()
         for (input in cases) {
             val expected = layoutSelectedGroupMembers(input)!!
-            val actual = layoutSelectedGroupMembers(input, geometry(CoreMode.RUST, diagnostics))!!
+            val actual = layoutSelectedGroupMembers(input, geometry(diagnostics))!!
             assertPoseEquals(expected, actual)
         }
         assertTrue(diagnostics.toString(), diagnostics.isEmpty())
@@ -129,7 +125,7 @@ class CoreGeometryTest {
     @Test fun groupedUnitGridMatchesLegacyCells() {
         val bounds = listOf(Rect(-62f,-37f,62f,37f), Rect(-100f,-100f,100f,100f), Rect(0f,0f,10f,20f))
         val diagnostics = mutableListOf<String>()
-        val actual = geometry(CoreMode.RUST, diagnostics).layoutUnits(bounds, 406f,206f) { error("Native grid failed") }
+        val actual = geometry(diagnostics).layoutUnits(bounds, 406f,206f) { error("Native grid failed") }
         assertEquals(listOf(Offset(-101f,-51f),Offset(101f,-51f),Offset(-101f,51f)), actual.map { it.center })
         near(100f/74f, actual[0].scaleFactor)
         near(0.5f, actual[1].scaleFactor)
@@ -137,22 +133,22 @@ class CoreGeometryTest {
         assertTrue(diagnostics.toString(), diagnostics.isEmpty())
     }
 
-    @Test fun shadowReportsNumericalDiscrepancyAndReturnsKotlinObjects() {
+    @Test fun nativeFailureUsesKotlinFallback() {
         val images = fixture()
         val diagnostics = mutableListOf<String>()
-        val result = geometry(CoreMode.SHADOW, diagnostics).rowPack(images, 500f, 2f) { images }
+        val result = geometry(diagnostics).rowPack(images, Float.NaN, 2f) { images }
         assertSame(images, result)
         assertEquals(1, diagnostics.size)
-        assertTrue(diagnostics.single(), diagnostics.single().contains("discrepancy"))
+        assertTrue(diagnostics.single(), diagnostics.single().contains("failed"))
     }
 
     @Test fun nativeInvalidRequestAndBoundedInputUseKotlinFallback() {
         val images = fixture()
         val diagnostics = mutableListOf<String>()
-        val result = geometry(CoreMode.RUST, diagnostics).rowPack(images, Float.NaN, 2f) { images }
+        val result = geometry(diagnostics).rowPack(images, Float.NaN, 2f) { images }
         assertSame(images, result)
         val oversized = List(4097) { index -> images.first().copy(id = "image-$index") }
-        assertSame(oversized, geometry(CoreMode.RUST, diagnostics).rowPack(oversized, 500f,2f) { oversized })
+        assertSame(oversized, geometry(diagnostics).rowPack(oversized, 500f,2f) { oversized })
         assertEquals(2, diagnostics.size)
     }
 

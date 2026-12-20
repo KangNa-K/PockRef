@@ -14,7 +14,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.pockref.app.BuildConfig
 import com.pockref.app.data.ImageSourceReader
 import com.pockref.app.data.ImageTilePlanner
 import com.pockref.app.data.PurSceneCodec
@@ -53,10 +52,7 @@ class NativePerformanceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val targetContext = instrumentation.targetContext
     private val assets = instrumentation.context.assets
-    private val useModePreferences = InstrumentationRegistry.getArguments()
-        .getString("coreBenchmarkUseModePreferences") == "true"
-    private var modePreferencesRestored = true
-    private val kotlinExtractedSources = linkedSetOf<File>()
+    private val extractedSources = linkedSetOf<File>()
 
     @Test
     fun fixedSceneBenchmarkAndInteroperability() {
@@ -77,14 +73,13 @@ class NativePerformanceTest {
                 .put("firstVisible", JSONObject().put("status", "unmeasured"))
                 .put("fullRender", JSONObject().put("status", "unmeasured"))
                 .put("reason", "Requires an additional Compose rendering harness"))
-            .put("modeSelection", if (useModePreferences) "Scoped pockref_core.internal_mode preference override"
-                else "Explicit CoreRuntime overrideMode with temporary Application storage")
-            .put("fileTimingScope", "Serialized codec calls. SHADOW completes Kotlin and Rust calls before returning. Validation is outside timing.")
-            .put("gestureTimingScope", "CoreRuntime includes beginGesture, eight Kotlin projections and afterAction calls, then endGesture. Undo/redo includes moveHistory with prepared Kotlin snapshots.")
+            .put("core", "Rust CoreRuntime and direct RustSceneSession")
+            .put("fileTimingScope", "Serialized Rust codec calls. Validation is outside timing.")
+            .put("gestureTimingScope", "CoreRuntime includes beginGesture, eight projected-scene updates and afterAction calls, then endGesture. Undo/redo includes moveHistory with prepared scene snapshots.")
             .put("nativeCommandTimingScope", "Direct applyGestureBatch and undo/redo command calls. Command construction, snapshot hydration and semantic validation are outside timing.")
-            .put("memoryScope", "Same-process PSS snapshots, sequential modes, no forced GC. Peaks include live scene/history and codec resources.")
-            .put("modeOrder", JSONArray(CoreMode.entries.map { it.name }))
-            .put("modes", JSONObject())
+            .put("memoryScope", "Same-process PSS snapshots, no forced GC. Peaks include live scene/history and codec resources.")
+            .put("runtime", JSONObject())
+            .put("codec", JSONObject())
         try {
             val fixture = fixture("benchmark-scene.json")
             val warmups = fixture.getInt("warmups")
@@ -104,28 +99,21 @@ class NativePerformanceTest {
                 .put("kotlinResaveReads", kotlinResaves)
                 .put("sharedFixtures", JSONArray(listOf("empty.json", "locking.json", "unknown-metadata.json")))
                 .put("worldTolerance", WORLD_TOLERANCE).put("geometrySqlStorageClass", "text"))
-            for (mode in CoreMode.entries) {
-                val modeDirectory = File(directory, mode.name).apply { check(mkdirs()) }
-                val modeReport = JSONObject()
-                report.getJSONObject("modes").put(mode.name, modeReport)
-                benchmarkRuntime(mode, modeDirectory, scene, fixture, warmups, samples, modeReport)
-                benchmarkCodec(mode, modeDirectory, scene, "custom", warmups, samples, modeReport)
-                benchmarkCodec(mode, modeDirectory, scene, "pureRefV2", warmups, samples, modeReport)
-                Log.i(TAG, "${mode.name} completed with $samples samples per workload")
-            }
+            val runtimeDirectory = File(directory, "runtime").apply { check(mkdirs()) }
+            benchmarkRuntime(runtimeDirectory, scene, fixture, warmups, samples, report.getJSONObject("runtime"))
+            benchmarkRustCodec(directory, scene, "custom", warmups, samples, report.getJSONObject("codec"))
+            benchmarkRustCodec(directory, scene, "pureRefV2", warmups, samples, report.getJSONObject("codec"))
             val nativeCommands = JSONObject()
             report.put("nativeCommands", nativeCommands)
             benchmarkNativeGestures(directory, scene, fixture, warmups, samples, nativeCommands)
-            report.put("gates", gates(report.getJSONObject("modes")))
-                .put("semanticRegressions", 0).put("metricsValid", true).put("status", "passed")
+            report.put("semanticRegressions", 0).put("metricsValid", true).put("status", "passed")
         } catch (error: Throwable) {
             report.put("status", "failed").put("metricsValid", false)
                 .put("failure", Log.getStackTraceString(error))
             throw error
         } finally {
-            report.put("modePreferencesRestored", modePreferencesRestored)
             // Parser-published image blobs retain their backing after codec.release().
-            val extractedSourcesRemoved = kotlinExtractedSources.map { !it.exists() || it.delete() }.all { it }
+            val extractedSourcesRemoved = extractedSources.map { !it.exists() || it.delete() }.all { it }
             val temporaryFilesRemoved = directory.deleteRecursively() && extractedSourcesRemoved
             report.put("temporaryFilesRemoved", temporaryFilesRemoved)
             if (!temporaryFilesRemoved && report.getString("status") == "passed") {
@@ -145,7 +133,6 @@ class NativePerformanceTest {
     }
 
     private fun benchmarkRuntime(
-        mode: CoreMode,
         directory: File,
         seed: PockRefScene,
         fixture: JSONObject,
@@ -155,9 +142,9 @@ class NativePerformanceTest {
     ) {
         val diagnostics = mutableListOf<String>()
         val application = TemporaryApplication(targetContext, directory)
-        withRuntime(application, mode, { message, error ->
+        CoreRuntime(application, ::resolveBytes, onDiagnostic = { message, error ->
             synchronized(diagnostics) { diagnostics.add("$message ${error?.message.orEmpty()}") }
-        }) { runtime ->
+        }).use { runtime ->
             val scene = seed.copy(images = seed.images.map(runtime::compactImage))
             assertTrue(scene.images.all { it.imageBytes.isEmpty() && it.sourcePath != null })
             // Initialize native sessions and source mappings before the repeated warmups.
@@ -165,7 +152,7 @@ class NativePerformanceTest {
             var current = scene
             var expected = scene
             measure(output, "edits", warmups, samples, operation = { step ->
-                // Include the Kotlin projection in every mode, matching the coordinator entry path.
+                // Include the projected scene on every iteration, matching the coordinator entry path.
                 expected = edit(current, step)
                 runtime.afterAction(current, expected, gestureActive = false)
             }, verify = { actual ->
@@ -173,7 +160,7 @@ class NativePerformanceTest {
                 current = actual
                 synchronized(diagnostics) { assertTrue(diagnostics.joinToString("\n"), diagnostics.isEmpty()) }
             })
-            benchmarkRuntimeGestures(mode, runtime, scene, fixture, warmups, samples, output)
+            benchmarkRuntimeGestures(runtime, scene, fixture, warmups, samples, output)
             val mapper = SceneJsonMapper(CoreSourceStore(File(directory, "mapper")), ::resolveBytes)
             val cases = tileCases(scene, fixture).map { (image, viewport) ->
                 TileCase(image, viewport, mapper.imageToJson(image), kotlinTiles(image, viewport))
@@ -213,7 +200,6 @@ class NativePerformanceTest {
     }
 
     private fun benchmarkRuntimeGestures(
-        mode: CoreMode,
         runtime: CoreRuntime,
         scene: PockRefScene,
         fixture: JSONObject,
@@ -240,10 +226,8 @@ class NativePerformanceTest {
         }
 
         fun assertHistory(undo: Boolean, redo: Boolean) {
-            if (mode != CoreMode.KOTLIN) {
-                assertEquals("${mode.name} canUndo", undo, runtime.canUndo)
-                assertEquals("${mode.name} canRedo", redo, runtime.canRedo)
-            }
+            assertEquals("canUndo", undo, runtime.canUndo)
+            assertEquals("canRedo", redo, runtime.canRedo)
         }
 
         fun restore(current: PockRefScene) {
@@ -344,8 +328,7 @@ class NativePerformanceTest {
         }
     }
 
-    private fun benchmarkCodec(
-        mode: CoreMode,
+    private fun benchmarkRustCodec(
         directory: File,
         scene: PockRefScene,
         format: String,
@@ -353,7 +336,7 @@ class NativePerformanceTest {
         samples: Int,
         output: JSONObject,
     ) {
-        val work = File(directory, format).apply { check(mkdirs()) }
+        val work = File(directory, "codec/$format").apply { check(mkdirs()) }
         val mapper = SceneJsonMapper(CoreSourceStore(File(work, "sources")), ::resolveBytes)
         val saveDurations = mutableListOf<Long>()
         val openDurations = mutableListOf<Long>()
@@ -361,57 +344,38 @@ class NativePerformanceTest {
         val openMemory = JSONArray()
         val baseline = memory()
         var afterWarmups = baseline
-        val writer = if (mode == CoreMode.KOTLIN) null else RustSceneSession(mapper.toJson(scene))
-        try {
+        withSession(mapper.toJson(scene)) { writer ->
             repeat(warmups + samples) { step ->
                 val sample = File(work, "sample-$step").apply { check(mkdirs()) }
-                val kotlinFile = File(sample, "kotlin.pur")
                 val nativeFile = File(sample, "rust.pur")
-                val codec = codec(sample)
-                var kotlinScene: PockRefScene? = null
                 try {
                     val saveStart = SystemClock.elapsedRealtimeNanos()
-                    if (mode != CoreMode.RUST) saveKotlin(codec, scene, kotlinFile, format, sample)
-                    writer?.save(nativeFile.absolutePath, format)
+                    writer.save(nativeFile.absolutePath, format)
                     val saveElapsed = SystemClock.elapsedRealtimeNanos() - saveStart
                     if (step >= warmups) saveMemory.put(memory())
-                    var nativeScene: PockRefScene? = null
+
                     val openStart = SystemClock.elapsedRealtimeNanos()
-                    if (mode != CoreMode.RUST) kotlinScene = codec.readFromFile(kotlinFile)
-                    if (mode != CoreMode.KOTLIN) nativeScene = readNative(nativeFile, sample)
+                    val nativeScene = readNative(nativeFile, sample)
                     val openElapsed = SystemClock.elapsedRealtimeNanos() - openStart
                     if (step >= warmups) {
                         saveDurations.add(saveElapsed)
                         openDurations.add(openElapsed)
                         openMemory.put(memory())
                     }
-                    kotlinScene?.let { assertWorlds(scene, it) }
-                    nativeScene?.let { assertWorlds(scene, it) }
-                    if (mode == CoreMode.SHADOW) assertWorlds(checkNotNull(kotlinScene), checkNotNull(nativeScene))
-                    // A Rust writer must also be readable through the Android parser.
-                    if (mode == CoreMode.RUST) {
-                        val loaded = codec.readFromFile(nativeFile)
-                        retainKotlinSources(loaded)
-                        assertWorlds(scene, loaded)
-                    }
+                    assertWorlds(scene, nativeScene)
                 } finally {
-                    // Kotlin parser sources and Rust extractions stay alive through every comparison.
-                    kotlinScene?.let(::retainKotlinSources)
-                    codec.release()
                     check(sample.deleteRecursively())
                 }
                 if (step == warmups - 1) afterWarmups = memory()
             }
-        } finally {
-            if (writer != null) {
-                try { writer.closeSession() } finally { writer.close() }
-            }
         }
-        output.put("${format}Save", metric(saveDurations, baseline, afterWarmups, saveMemory))
-            .put("${format}Open", metric(openDurations, baseline, afterWarmups, openMemory))
-        for (name in listOf("${format}Save", "${format}Open")) {
+        val saveName = "${format}Save"
+        val openName = "${format}Open"
+        output.put(saveName, metric(saveDurations, baseline, afterWarmups, saveMemory))
+            .put(openName, metric(openDurations, baseline, afterWarmups, openMemory))
+        for (name in listOf(saveName, openName)) {
             val result = output.getJSONObject(name)
-            Log.i(TAG, "${mode.name} $name n=${result.getInt("count")} p95Ns=${result.getLong("p95Ns")} " +
+            Log.i(TAG, "Rust $name n=${result.getInt("count")} p95Ns=${result.getLong("p95Ns")} " +
                 "peakPssKiB=${result.getJSONObject("peakPssKiB")}")
         }
     }
@@ -495,33 +459,6 @@ class NativePerformanceTest {
             } else result.put(key, JSONObject.NULL)
         }
         return result
-    }
-
-    private fun gates(modes: JSONObject): JSONObject {
-        val kotlin = modes.getJSONObject(CoreMode.KOTLIN.name)
-        val rust = modes.getJSONObject(CoreMode.RUST.name)
-        val workloads = JSONObject()
-        for (name in WORKLOADS) {
-            val baseline = kotlin.getJSONObject(name).getLong("p95Ns").toDouble()
-            val candidate = rust.getJSONObject(name).getLong("p95Ns").toDouble()
-            val improvement = 1.0 - candidate / baseline
-            workloads.put(name, JSONObject().put("measuredReduction", improvement)
-                .put("kotlinP95Ns", baseline).put("rustP95Ns", candidate))
-        }
-        val kotlinPss = WORKLOADS.maxOf { kotlin.getJSONObject(it).getJSONObject("peakPssKiB").getLong("totalPss") }
-        val rustPss = WORKLOADS.maxOf { rust.getJSONObject(it).getJSONObject("peakPssKiB").getLong("totalPss") }
-        val reduction = 1.0 - rustPss.toDouble() / kotlinPss
-        return JSONObject().put("workloadP95Comparisons", workloads)
-            .put("workloadComparisonsInformational", true)
-            .put("firstVisibleOrInteractionP95Reduction15Percent", JSONObject()
-                .put("requiredReduction", 0.15).put("status", "unmeasured")
-                .put("passed", JSONObject.NULL)
-                .put("reason", "Requires actual first-visible or interaction rendering measurements"))
-            .put("peakPssReduction20Percent", JSONObject().put("requiredReduction", 0.20)
-                .put("measuredReduction", reduction).put("kotlinPeakTotalPssKiB", kotlinPss)
-                .put("rustPeakTotalPssKiB", rustPss).put("passed", reduction >= 0.20)
-                .put("scope", "Observed core-workload sequential same-process peak PSS. Rendered-scene peak and device-level causal attribution remain unmeasured."))
-            .put("semanticZeroRegressions", true).put("performanceGatesAffectTestPass", false)
     }
 
     private fun fixedScene(fixture: JSONObject, source: File): PockRefScene {
@@ -676,7 +613,7 @@ class NativePerformanceTest {
                 "unsupported: native annotation lacks an unchanged shared representation", error.detail)
             val diagnostics = mutableListOf<Pair<String, Throwable?>>()
             val application = TemporaryApplication(targetContext, File(directory, "fallback-$cycle"))
-            CoreRuntime(application, ::resolveBytes, overrideMode = CoreMode.RUST,
+            CoreRuntime(application, ::resolveBytes,
                 onDiagnostic = { message, cause -> diagnostics.add(message to cause) }).use { runtime ->
                 val loaded = runtime.readScene(file.absolutePath, kotlinScene)
                 assertEquals("$label fallback diagnostic count", 1, diagnostics.size)
@@ -912,39 +849,7 @@ class NativePerformanceTest {
 
     private fun retainKotlinSources(scene: PockRefScene) {
         scene.images.mapNotNull { it.sourcePath }.map(::File)
-            .filterTo(kotlinExtractedSources) { it.name.startsWith("pockref_source_") }
-    }
-
-    private fun withRuntime(
-        application: Application,
-        mode: CoreMode,
-        onDiagnostic: (String, Throwable?) -> Unit,
-        block: (CoreRuntime) -> Unit,
-    ) {
-        check(!useModePreferences || BuildConfig.DEBUG) { "Preference opt-in requires a debug build" }
-        val preferences = if (useModePreferences) targetContext.getSharedPreferences("pockref_core", Context.MODE_PRIVATE) else null
-        val hadValue = preferences?.contains("internal_mode") == true
-        val original = preferences?.getString("internal_mode", null)
-        try {
-            if (preferences != null) {
-                modePreferencesRestored = false
-                assertTrue("Unable to set benchmark mode preference",
-                    preferences.edit().putString("internal_mode", mode.name).commit())
-            }
-            CoreRuntime(application, ::resolveBytes, if (useModePreferences) null else mode, onDiagnostic).use { runtime ->
-                assertEquals("Configured runtime mode", mode, runtime.mode)
-                block(runtime)
-            }
-        } finally {
-            if (preferences != null) {
-                val restore = preferences.edit()
-                if (hadValue) restore.putString("internal_mode", original) else restore.remove("internal_mode")
-                assertTrue("Unable to restore benchmark mode preference", restore.commit())
-                modePreferencesRestored = preferences.contains("internal_mode") == hadValue &&
-                    preferences.getString("internal_mode", null) == original
-                assertTrue("Benchmark mode preference restoration failed", modePreferencesRestored)
-            }
-        }
+            .filterTo(extractedSources) { it.name.startsWith("pockref_source_") }
     }
 
     private fun <T> withSession(json: String, block: (RustSceneSession) -> T): T {
@@ -971,7 +876,5 @@ class NativePerformanceTest {
     private companion object {
         const val TAG = "PockRefCoreBenchmark"
         const val WORLD_TOLERANCE = 0.002
-        val WORKLOADS = listOf("edits", "gestureBatch", "gestureUndo", "gestureRedo", "tilePlan",
-            "rotatedFootprint", "customSave", "customOpen", "pureRefV2Save", "pureRefV2Open")
     }
 }

@@ -29,7 +29,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
-import com.pockref.app.BuildConfig
 import com.pockref.app.MainActivity
 import com.pockref.app.model.CropRect
 import com.pockref.app.model.SceneImage
@@ -48,7 +47,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -61,18 +59,17 @@ class CoreRenderingPerformanceTest {
 
     @Test
     fun fixedSceneInteractionFramesAndMemory() {
-        assumeTrue("Mode preference selection requires a debug variant", BuildConfig.DEBUG)
         val directory = File(target.cacheDir, "core-rendering-${UUID.randomUUID()}")
         check(directory.mkdirs())
         val report = JSONObject().put("schemaVersion", 1).put("status", "running")
             .put("device", JSONObject().put("model", Build.MODEL).put("sdk", Build.VERSION.SDK_INT))
             .put("warmups", WARMUPS).put("samplesPerAction", SAMPLES).put("imageCount", 200)
             .put("clock", "SystemClock.elapsedRealtimeNanos").put("durationUnit", "ns")
-            .put("memoryUnit", "KiB").put("modes", JSONObject())
+            .put("memoryUnit", "KiB").put("core", "rust")
             .put("interactionScope", "ViewModel FlipHorizontal or Undo dispatch through a matching Compose draw and hardware frame commit. Input dispatch, GPU completion and display presentation are unmeasured.")
             .put("frameCommitValidation", "Commit callbacks are registered at OnPreDraw. The target state must draw with the same frame token before its commit completes the interaction.")
             .put("frameMetricsScope", "Actual Window.FrameMetrics callbacks during measured interactions, including adjacent frames. Listener drops are counted.")
-            .put("memoryScope", "Startup PSS samples cover content installation and warmup pair boundaries. Warmed PSS samples follow all warmups and every sixth measured pair, after frame commit. peakPssKiB includes both phases. Sequential modes share process heaps, caches and the rendering harness.")
+            .put("memoryScope", "Startup PSS samples cover content installation and warmup pair boundaries. Warmed PSS samples follow all warmups and every sixth measured pair, after frame commit. peakPssKiB includes both phases.")
             .put("processIsolated", false)
             .put("firstVisible", JSONObject().put("status", "unmeasured")
                 .put("reason", "The production decode pipeline exposes no bitmap-ready observer to this harness"))
@@ -86,12 +83,10 @@ class CoreRenderingPerformanceTest {
             instrumentation.context.assets.open("pur-compat/image-1.png").use { input ->
                 source.outputStream().use { input.copyTo(it) }
             }
-            for (mode in CoreMode.entries) {
-                val output = JSONObject()
-                report.getJSONObject("modes").put(mode.name, output)
-                benchmarkMode(mode, File(directory, mode.name), source, output)
-            }
-            report.put("gates", gates(report.getJSONObject("modes"))).put("status", "passed")
+            val output = JSONObject()
+            report.put("rust", output)
+            benchmarkRust(File(directory, "rust"), source, output)
+            report.put("status", "passed")
         } catch (error: Throwable) {
             report.put("status", "failed").put("failure", Log.getStackTraceString(error))
             throw error
@@ -112,12 +107,9 @@ class CoreRenderingPerformanceTest {
         }
     }
 
-    private fun benchmarkMode(mode: CoreMode, directory: File, source: File, output: JSONObject) {
+    private fun benchmarkRust(directory: File, source: File, output: JSONObject) {
         check(directory.mkdirs())
         val application = RenderingApplication(target, directory)
-        val modePrefs = application.getSharedPreferences("pockref_core", Context.MODE_PRIVATE)
-        val originalMode = modePrefs.getString("internal_mode", null)
-        val hadMode = modePrefs.contains("internal_mode")
         val recovery = target.getSharedPreferences("pockref_recovery_session", Context.MODE_PRIVATE)
         val hadSessionFlag = recovery.contains("session_active")
         val sessionFlag = recovery.getBoolean("session_active", false)
@@ -139,7 +131,6 @@ class CoreRenderingPerformanceTest {
                     PockRefViewModel::class.java]
                 check(vm.getApplication<Application>() === application) { "Temporary ViewModel injection failed" }
                 viewModel = vm
-                assertEquals("Rendering coreMode", mode, vm.coreCoordinator.runtime.mode)
                 val images = fixedImages(source)
                 vm._uiState.value = vm.uiState.value.copy(
                     sceneName = "Rendering benchmark", images = images, groups = emptyList(),
@@ -166,7 +157,6 @@ class CoreRenderingPerformanceTest {
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
         }
         try {
-            check(modePrefs.edit().putString("internal_mode", mode.name).commit())
             check(application.getSharedPreferences("pockref_settings", Context.MODE_PRIVATE).edit()
                 .putBoolean("auto_save_enabled", false).commit())
             check(application.getSharedPreferences("pockref_updates", Context.MODE_PRIVATE).edit()
@@ -231,7 +221,6 @@ class CoreRenderingPerformanceTest {
                 assertEquals("Rendering image count", 200, state.images.size)
                 assertTrue("Rendering sources remain file-backed", state.images.all { it.imageBytes.isEmpty() && it.sourcePath != null })
                 assertEquals("Rendering undo restored flip", false, state.images[SELECTED].flipX)
-                assertEquals("Rendering mode remains selected", mode, vm.coreCoordinator.runtime.mode)
                 fixedImages(source).zip(state.images).forEach { (expected, actual) ->
                     val label = "Rendering undo image ${expected.id}"
                     assertEquals("$label id", expected.id, actual.id)
@@ -244,7 +233,7 @@ class CoreRenderingPerformanceTest {
                     assertEquals("$label crop", expected.cropRect, actual.cropRect)
                 }
             }
-            Log.i(TAG, "${mode.name} interaction p95=${output.getJSONObject("interactionToFrameCommit").getLong("p95Ns")}ns peakPss=${output.getJSONObject("peakPssKiB").getLong("totalPss")}KiB")
+            Log.i(TAG, "Rust interaction p95=${output.getJSONObject("interactionToFrameCommit").getLong("p95Ns")}ns peakPss=${output.getJSONObject("peakPssKiB").getLong("totalPss")}KiB")
         } finally {
             frames.collecting.set(false)
             try {
@@ -263,18 +252,13 @@ class CoreRenderingPerformanceTest {
                 frameThread.quitSafely()
                 frameThread.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS))
                 instrumentation.runOnMainSync { viewModel?.codec?.release() }
-                val restoreMode = modePrefs.edit()
-                if (hadMode) restoreMode.putString("internal_mode", originalMode) else restoreMode.remove("internal_mode")
-                val modeRestored = restoreMode.commit() && modePrefs.contains("internal_mode") == hadMode &&
-                    modePrefs.getString("internal_mode", null) == originalMode
                 val restoreRecovery = recovery.edit()
                 if (hadSessionFlag) restoreRecovery.putBoolean("session_active", sessionFlag)
                 else restoreRecovery.remove("session_active")
                 val recoveryRestored = restoreRecovery.commit() && recovery.contains("session_active") == hadSessionFlag &&
                     recovery.getBoolean("session_active", false) == sessionFlag
-                output.put("modePreferenceRestored", modeRestored).put("recoveryPreferenceRestored", recoveryRestored)
+                output.put("recoveryPreferenceRestored", recoveryRestored)
                 application.clearPreferences()
-                assertTrue("Rendering mode preference restoration", modeRestored)
                 assertTrue("Recovery session flag restoration", recoveryRestored)
                 assertTrue("FrameMetrics handler thread stopped", !frameThread.isAlive)
             }
@@ -441,25 +425,6 @@ class CoreRenderingPerformanceTest {
         for (name in listOf("dalvikPss", "nativePss", "totalPss")) {
             put(name, samples.maxOf { it.getLong(name) })
         }
-    }
-
-    private fun gates(modes: JSONObject): JSONObject {
-        val kotlin = modes.getJSONObject(CoreMode.KOTLIN.name)
-        val rust = modes.getJSONObject(CoreMode.RUST.name)
-        val baseline = kotlin.getJSONObject("interactionToFrameCommit").getLong("p95Ns")
-        val candidate = rust.getJSONObject("interactionToFrameCommit").getLong("p95Ns")
-        val latencyReduction = 1.0 - candidate.toDouble() / baseline
-        val kotlinPss = kotlin.getJSONObject("peakPssKiB").getLong("totalPss")
-        val rustPss = rust.getJSONObject("peakPssKiB").getLong("totalPss")
-        val pssReduction = 1.0 - rustPss.toDouble() / kotlinPss
-        return JSONObject()
-            .put("firstVisibleOrInteractionP95Reduction15Percent", JSONObject().put("requiredReduction", 0.15)
-                .put("measuredMetric", "interactionToFrameCommit.p95Ns").put("measuredReduction", latencyReduction)
-                .put("passed", latencyReduction >= 0.15))
-            .put("peakPssReduction20Percent", JSONObject().put("requiredReduction", 0.20)
-                .put("measuredReduction", pssReduction).put("passed", pssReduction >= 0.20)
-                .put("scope", "Observed sampled process PSS across sequential rendered modes"))
-            .put("performanceGatesAffectTestPass", false)
     }
 
     private class RenderingApplication(context: Context, private val directory: File) : Application() {

@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.util.Log
 import androidx.core.net.toUri
 import com.pockref.app.data.PurSceneCodec
+import com.pockref.app.model.PockRefScene
 import com.pockref.app.model.pickCoverTarget
 import java.io.File
 
@@ -15,9 +16,11 @@ internal fun loadRecentSceneCover(context: Context, uri: String, coverImageId: S
             val input = context.contentResolver.openInputStream(uri.toUri()) ?: return null
             input.use { source -> tempFile.outputStream().use { source.copyTo(it) } }
             val codec = PurSceneCodec()
+            var scene: PockRefScene? = null
             try {
-                val scene = codec.readFromFile(tempFile)
-                val image = pickCoverTarget(scene.images, coverImageId) ?: return null
+                val loadedScene = codec.readFromFile(tempFile)
+                scene = loadedScene
+                val image = pickCoverTarget(loadedScene.images, coverImageId) ?: return null
                 // The codec binds the correct lazy source, including V2's extracted image file.
                 val decoded = codec.imageDecoder.decodeThumbnail(image)?.bitmap ?: return null
                 val crop = image.cropRect ?: return decoded
@@ -27,6 +30,7 @@ internal fun loadRecentSceneCover(context: Context, uri: String, coverImageId: S
                 val height = ((crop.bottom - crop.top) * decoded.height).toInt().coerceIn(1, decoded.height - y)
                 Bitmap.createBitmap(decoded, x, y, width, height)
             } finally {
+                scene?.let(codec::releaseSceneSources)
                 codec.release()
             }
         } finally {

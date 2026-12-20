@@ -35,9 +35,8 @@ class CoreRuntimeTest {
     @After fun cleanUp() { directory.deleteRecursively() }
 
     @Test fun semanticGestureSamplesProjectNativeResultsAndOneHistoryEntry() {
-        for (mode in listOf(CoreMode.RUST, CoreMode.SHADOW)) {
-            val diagnostics = mutableListOf<String>()
-            CoreRuntime(application, { it.imageBytes }, mode, { message, _ -> diagnostics.add(message) }).use { runtime ->
+        val diagnostics = mutableListOf<String>()
+        CoreRuntime(application, { it.imageBytes }, { message, _ -> diagnostics.add(message) }).use { runtime ->
                 val initial = runtime.compactSources(PockRefScene(images = listOf(coreSampleImage().copy(locked = false))))
                 runtime.reset(initial)
                 runtime.beginGesture(initial)
@@ -62,13 +61,12 @@ class CoreRuntimeTest {
                 val redone = runtime.moveHistory(undone, expected, true)
                 assertEquals(expected.images.single().center, redone.images.single().center)
                 assertTrue(diagnostics.joinToString("\n"), diagnostics.isEmpty())
-            }
         }
     }
 
     @Test fun emptySemanticPatchCannotHideExpectedImageChanges() {
         val diagnostics = mutableListOf<String>()
-        CoreRuntime(application, { it.imageBytes }, CoreMode.RUST, { message, _ -> diagnostics.add(message) }).use { runtime ->
+        CoreRuntime(application, { it.imageBytes }, { message, _ -> diagnostics.add(message) }).use { runtime ->
             val initial = runtime.compactSources(PockRefScene(images = listOf(coreSampleImage().copy(locked = false))))
             runtime.reset(initial)
             runtime.beginGesture(initial)
@@ -133,7 +131,7 @@ class CoreRuntimeTest {
 
     @Test fun copiedListsAndDecodedModelsRetainTwoUndoSteps() {
         val diagnostics = mutableListOf<String>()
-        runtime(CoreMode.RUST, diagnostics).use { runtime ->
+        runtime(diagnostics).use { runtime ->
             val initial = runtime.compactSources(coreSampleScene().copy(requiresGroupFlattening = false))
             val first = runtime.afterAction(initial, moved(initial, 10f), false)
             val clone = first.copy(images = first.images.sortedBy { it.zIndex }, watermark = first.watermark!!.copy())
@@ -150,7 +148,7 @@ class CoreRuntimeTest {
 
     @Test fun gestureFramesFormOneUndoEntryAndFollowingEditIsIndependent() {
         val diagnostics = mutableListOf<String>()
-        runtime(CoreMode.RUST, diagnostics).use { runtime ->
+        runtime(diagnostics).use { runtime ->
             val initial = runtime.compactSources(PockRefScene(images = listOf(coreSampleImage().copy(locked = false))))
             val first = runtime.afterAction(initial, moved(initial, 10f), true)
             val second = runtime.afterAction(first, moved(first, 20f), true)
@@ -187,7 +185,7 @@ class CoreRuntimeTest {
 
     @Test fun asynchronousCompactionPublishesStableSourcesWithoutOverwritingNewGeometry() {
         val prepared = CountDownLatch(1)
-        runtime(CoreMode.RUST).use { runtime ->
+        runtime().use { runtime ->
             runtime.setSourceCompactionListener { prepared.countDown() }
             val initial = PockRefScene(images = listOf(coreSampleImage()))
             assertSame(initial, runtime.afterAction(initial, initial, false))
@@ -204,7 +202,7 @@ class CoreRuntimeTest {
     @Test fun compactionListenerCanConsumeCurrentSceneAndRejectChangedImageContent() {
         for (replaceContent in listOf(false, true)) {
             val prepared = CountDownLatch(1)
-            runtime(CoreMode.SHADOW).use { runtime ->
+            runtime().use { runtime ->
                 runtime.setSourceCompactionListener { prepared.countDown() }
                 val initial = PockRefScene(images = listOf(coreSampleImage()))
                 runtime.afterAction(initial, initial, false)
@@ -216,18 +214,6 @@ class CoreRuntimeTest {
                 if (replaceContent) assertSame(latest, accepted)
                 else assertTrue(accepted.images.single().imageBytes.isEmpty())
             }
-        }
-    }
-
-    @Test fun shadowReturnsKotlinObjectsAndExecutesRealCommands() {
-        val diagnostics = mutableListOf<String>()
-        runtime(CoreMode.SHADOW, diagnostics).use { runtime ->
-            val initial = runtime.compactSources(PockRefScene(images = listOf(coreSampleImage())))
-            val after = moved(initial, 42f)
-            assertSame(after, runtime.afterAction(initial, after, false))
-            assertTrue(runtime.canUndo)
-            assertNull(runtime.execute(after, JSONObject().put("type", "undo")))
-            assertTrue(diagnostics.toString(), diagnostics.isEmpty())
         }
     }
 
@@ -244,7 +230,7 @@ class CoreRuntimeTest {
                 check(releaseFirst.await(10, TimeUnit.SECONDS))
             }
             coreSampleImage().imageBytes
-        }, CoreMode.RUST) { message, _ -> synchronized(diagnostics) { diagnostics.add(message) } }
+        }, ) { message, _ -> synchronized(diagnostics) { diagnostics.add(message) } }
         try {
             runtime.setSourceCompactionListener {
                 if (runtime.consumePreparedSources(second).images.single().sourcePath != null) secondPrepared.countDown()
@@ -262,7 +248,7 @@ class CoreRuntimeTest {
     }
 
     @Test fun directReorderAndRemovalPatchPreserveImageOrderAndSourceIdentity() {
-        runtime(CoreMode.RUST).use { runtime ->
+        runtime().use { runtime ->
             val initial = runtime.compactSources(PockRefScene(images = listOf(coreSampleImage("a"), coreSampleImage("b"))))
             val reorder = JSONObject().put("type", "reorderImages").put("ids", JSONArray(listOf("b", "a")))
             val reordered = runtime.execute(initial, reorder)!!
@@ -276,7 +262,7 @@ class CoreRuntimeTest {
     }
 
     @Test fun resetDropsHistoryAndCloseIsIdempotent() {
-        runtime(CoreMode.RUST).use { runtime ->
+        runtime().use { runtime ->
             val initial = runtime.compactSources(PockRefScene(images = listOf(coreSampleImage())))
             runtime.afterAction(initial, moved(initial, 10f), false)
             assertTrue(runtime.canUndo)
@@ -288,10 +274,9 @@ class CoreRuntimeTest {
         }
     }
 
-    @Test fun coordinatedHistoryExecutesNativeUndoRedoInBothModes() {
-        for (mode in listOf(CoreMode.SHADOW, CoreMode.RUST)) {
+    @Test fun coordinatedHistoryExecutesNativeUndoRedo() {
             val diagnostics = mutableListOf<String>()
-            runtime(mode, diagnostics).use { runtime ->
+            runtime(diagnostics).use { runtime ->
                 val initial = runtime.compactSources(PockRefScene(images = listOf(coreSampleImage())))
                 val firstExpected = moved(initial, 10f)
                 val first = runtime.afterAction(initial, firstExpected, false)
@@ -304,14 +289,13 @@ class CoreRuntimeTest {
                 val redo = runtime.moveHistory(undo, secondExpected, true)
                 assertEquals(20f, redo.images.single().center.x)
                 assertTrue(diagnostics.toString(), diagnostics.isEmpty())
-                if (mode == CoreMode.SHADOW) assertSame(secondExpected, redo)
+                assertSame(secondExpected, redo)
             }
-        }
     }
 
     @Test fun coordinatedHistoryRecoversExpectedOnUnavailableOrMismatchingHistory() {
         val diagnostics = mutableListOf<String>()
-        runtime(CoreMode.RUST, diagnostics).use { runtime ->
+        runtime(diagnostics).use { runtime ->
             val initial = runtime.compactSources(PockRefScene(images = listOf(coreSampleImage())))
             assertSame(initial, runtime.moveHistory(initial, initial, false))
             val first = runtime.afterAction(initial, moved(initial, 10f), false)
@@ -325,7 +309,7 @@ class CoreRuntimeTest {
     }
 
     @Test fun nativeReadOwnsSourcesBeforeInputIsDeleted() {
-        runtime(CoreMode.RUST).use { runtime ->
+        runtime().use { runtime ->
             val scene = runtime.compactSources(PockRefScene(images = listOf(coreSampleImage())))
             val output = File(directory, "native.pur")
             runtime.writeScene(scene, output, "custom") { error("Native custom save fell back") }
@@ -349,7 +333,7 @@ class CoreRuntimeTest {
         val other = source.copy(id = "other-image", name = "image-2.png", imageBytes = otherBytes, zIndex = 10)
         val diagnostics = mutableListOf<String>()
         val output = File(directory, "native-v2-thumbnail.pur")
-        runtime(CoreMode.RUST, diagnostics).use { runtime ->
+        runtime(diagnostics).use { runtime ->
             val scene = runtime.compactSources(PockRefScene(images = listOf(other, source)))
             assertTrue(scene.images.all { it.imageBytes.isEmpty() && it.sourcePath != null })
             runtime.writeScene(scene, output, "pureRefV2") { error("Native V2 thumbnail save fell back") }
@@ -415,7 +399,7 @@ class CoreRuntimeTest {
 
     @Test fun failedReadAndSaveUseExplicitLegacyFallback() {
         val diagnostics = mutableListOf<String>()
-        runtime(CoreMode.RUST, diagnostics).use { runtime ->
+        runtime(diagnostics).use { runtime ->
             val fallback = PockRefScene(name = "Kotlin fallback")
             assertSame(fallback, runtime.readScene(File(directory, "missing.pur").path, fallback))
             val output = File(directory, "fallback.pur")
@@ -425,55 +409,8 @@ class CoreRuntimeTest {
         }
     }
 
-    @Test fun shadowReadCapturesBeforeCallerDeletesInput() {
-        val discrepancy = CountDownLatch(1)
-        val runtime = CoreRuntime(application, ::inlineBytes, CoreMode.SHADOW) { _, _ -> discrepancy.countDown() }
-        try {
-            val output = File(directory, "shadow.pur")
-            this.runtime(CoreMode.RUST).use { writer ->
-                writer.writeScene(PockRefScene(name = "Native scene"), output, "custom") { error("Native save failed") }
-            }
-            val kotlin = PockRefScene(name = "Expected discrepancy")
-            assertSame(kotlin, runtime.readScene(output.path, kotlin))
-            output.delete()
-            assertTrue(discrepancy.await(10, TimeUnit.SECONDS))
-        } finally { runtime.close() }
-    }
-
-    @Test fun kotlinModeAndExplicitOverrideWorkInSameApk() {
-        runtime(CoreMode.KOTLIN).use { runtime ->
-            val initial = PockRefScene()
-            val after = initial.copy(name = "Kotlin")
-            assertSame(after, runtime.afterAction(initial, after, false))
-            assertNull(runtime.execute(after, JSONObject().put("type", "undo")))
-            assertEquals(Size2D(7f, 9f), runtime.rotatedFootprint(2f, 3f, 90f) { Size2D(7f, 9f) })
-        }
-        runtime(CoreMode.RUST).use { runtime ->
-            assertEquals(CoreMode.RUST, runtime.mode)
-            val result = runtime.rotatedFootprint(2f, 3f, 90f) { error("Native geometry fell back") }
-            assertEquals(3f, result.width, 0.0001f)
-            assertEquals(2f, result.height, 0.0001f)
-        }
-    }
-
-    @Test fun debugPreferenceOverrideHonorsExplicitConstructorMode() {
-        val preferences = application.getSharedPreferences("pockref_core", Application.MODE_PRIVATE)
-        val previous = preferences.getString("internal_mode", null)
-        try {
-            assertTrue(preferences.edit().putString("internal_mode", "SHADOW").commit())
-            CoreRuntime(application, ::inlineBytes).use { runtime ->
-                assertEquals(if (BuildConfig.DEBUG) CoreMode.SHADOW else CoreMode.configured(), runtime.mode)
-            }
-            runtime(CoreMode.RUST).use { runtime -> assertEquals(CoreMode.RUST, runtime.mode) }
-        } finally {
-            val edit = preferences.edit()
-            if (previous == null) edit.remove("internal_mode") else edit.putString("internal_mode", previous)
-            assertTrue(edit.commit())
-        }
-    }
-
-    private fun runtime(mode: CoreMode, diagnostics: MutableList<String> = mutableListOf()): CoreRuntime =
-        CoreRuntime(application, ::inlineBytes, mode) { message, _ -> synchronized(diagnostics) { diagnostics.add(message) } }
+    private fun runtime(diagnostics: MutableList<String> = mutableListOf()): CoreRuntime =
+        CoreRuntime(application, ::inlineBytes) { message, _ -> synchronized(diagnostics) { diagnostics.add(message) } }
 
     private fun inlineBytes(image: SceneImage): ByteArray = image.imageBytes.takeIf { it.isNotEmpty() }
         ?: CoreSourceStore(application).read(image.ref())

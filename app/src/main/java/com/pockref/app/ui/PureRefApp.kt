@@ -891,7 +891,6 @@ internal fun PockRefApp(
         canvasBitmapCache.containsKey(activeHoverImageId) && colorPanelBounds.value != null
     val canvasBitmapWorkingSet = remember(coreRuntime) {
         CanvasBitmapWorkingSet(
-            mode = coreRuntime?.mode ?: com.pockref.app.core.CoreMode.KOTLIN,
             report = { message, error -> coreRuntime?.recordDiagnostic(message, error) },
         )
     }
@@ -5228,9 +5227,9 @@ private fun PockRefCanvas(
         }
     }
     val nativeTiles = remember(coreRuntime) {
-        com.pockref.app.core.CoreTileCache(coreRuntime?.mode ?: com.pockref.app.core.CoreMode.KOTLIN) { message, error ->
+        com.pockref.app.core.CoreTileCache(report = { message, error ->
             coreRuntime?.recordDiagnostic(message, error)
-        }
+        })
     }
     DisposableEffect(nativeTiles) { onDispose { nativeTiles.close() } }
 

@@ -10,7 +10,6 @@ import android.util.Log
 import androidx.core.graphics.scale
 import com.pockref.app.model.SceneImage
 import java.io.File
-import java.io.InputStream
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.WeakHashMap
@@ -55,17 +54,8 @@ class SceneImageDecoder(
         // we'd rather OOM and retry at a higher level than return a 4×4 blob.
         private const val MAX_SAMPLE_SIZE = 32
 
-        // Disk cache version. Bump when the decode ladder changes or the
-        // cache format changes — old entries will be evicted naturally.
-        // V_NOW: bumped from 1 → 2 because earlier versions of this code
-        // accidentally cached "valid-format but all-zero-pixel" bitmaps
-        // produced by BitmapRegionDecoder on Samsung devices. Those
-        // WebP entries decode cleanly back to all-gray bitmaps on the
-        // next open, masking the real fallback decode and showing
-        // uniform gray placeholders for every image. Version 2 makes
-        // the existing v1 cache entries invisible (different key) and
-        // [DiskThumbnailCache.init] cleans the orphaned files on first
-        // construction of the new cache.
+        // Include the format version in keys to prevent incompatible LOD reuse.
+        // DiskThumbnailCache reconciles actual disk usage on every startup.
         private const val DISK_CACHE_VERSION = 4
         private const val DISK_CACHE_DIR = "image_decode_cache"
         private const val DISK_CACHE_MAX_BYTES = 64L * 1024 * 1024 // 64MB
@@ -160,13 +150,6 @@ class SceneImageDecoder(
         ImageSourceReader.read(bindSource(image))
     } catch (error: Exception) {
         Log.w(TAG, "Failed to read image source for ${image.name}", error)
-        null
-    }
-
-    fun openImageInputStream(image: SceneImage): InputStream? = try {
-        ImageSourceReader.open(bindSource(image))
-    } catch (error: Exception) {
-        Log.w(TAG, "Failed to open image source for ${image.name}", error)
         null
     }
 
@@ -547,131 +530,6 @@ class SceneImageDecoder(
         } catch (error: Throwable) {
             Log.w(TAG, "ImageDecoder fallback failed", error)
             null
-        }
-    }
-}
-
-// ── Disk LOD cache ─────────────────────────────────────────────────
-
-/**
- * Simple file-based LRU cache for bounded decoded image levels.
- *
- * Layout: cacheDir/<hex-hash-of-key>.webp
- *
- * Uses WebP lossy for thumbnails — typically 2-5KB per 256px image,
- * vs 30-50KB for the equivalent PNG. Decoding WebP is fast on all
- * Android 5.0+ devices.
- *
- * Thread-safe. Eviction is lazy (on put when total size exceeds max).
- */
-private class DiskThumbnailCache(
-    private val cacheDir: File,
-    private val maxBytes: Long,
-) {
-    private val indexFile = File(cacheDir, "index")
-    // Map: key → (fileName, sizeBytes, lastAccessTime)
-    private val index = LinkedHashMap<String, CacheEntry>(16, 0.75f, true)
-    private var totalSize = 0L
-
-    private data class CacheEntry(val file: File, val size: Long, var lastAccess: Long)
-
-    init {
-        cacheDir.mkdirs()
-        // V_NOW: one-time wipe of the old (v1) cache directory. The
-        // earlier code path could have written WebP files whose
-        // content decodes back to an all-zero-pixel bitmap — a
-        // "valid" but useless entry that would shadow the real
-        // fallback decode on the next open and show uniform gray
-        // rectangles for every image. We use a marker file so the
-        // wipe runs exactly once per device, not on every app
-        // launch. Subsequent runs are no-ops.
-        val marker = File(cacheDir, ".v2_migrated")
-        if (!marker.exists()) {
-            cacheDir.listFiles()?.forEach { it.delete() }
-            marker.createNewFile()
-        }
-        loadIndex()
-    }
-
-    @Synchronized
-    fun get(key: String): Bitmap? {
-        val entry = index[key] ?: return null
-        if (!entry.file.exists()) {
-            index.remove(key)
-            totalSize -= entry.size
-            return null
-        }
-        entry.lastAccess = System.currentTimeMillis()
-        return BitmapFactory.decodeFile(entry.file.absolutePath)
-    }
-
-    @Synchronized
-    fun put(key: String, bitmap: Bitmap) {
-        val fileName = thumbnailCacheFileName(key)
-        val file = File(cacheDir, fileName)
-        val size: Long
-        try {
-            file.outputStream().use { out ->
-                val compressed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 80, out)
-                } else {
-                    @Suppress("DEPRECATION")
-                    bitmap.compress(Bitmap.CompressFormat.WEBP, 80, out)
-                }
-                check(compressed) { "Thumbnail compression failed" }
-            }
-            size = file.length()
-        } catch (e: Exception) {
-            file.delete()
-            return
-        }
-
-        // Remove old entry if overwriting
-        index[key]?.let { old ->
-            if (old.file.exists() && old.file != file) old.file.delete()
-            totalSize -= old.size
-        }
-
-        index[key] = CacheEntry(file, size, System.currentTimeMillis())
-        totalSize += size
-        while (totalSize > maxBytes && index.isNotEmpty()) {
-            val oldest = index.entries.first()
-            oldest.value.file.delete()
-            totalSize -= oldest.value.size
-            index.remove(oldest.key)
-        }
-        saveIndex()
-    }
-
-    private fun loadIndex() {
-        if (!indexFile.exists()) return
-        try {
-            indexFile.readLines().forEach { line ->
-                val parts = line.split('\t')
-                if (parts.size >= 3) {
-                    val key = parts[0]
-                    val file = File(cacheDir, parts[1])
-                    val size = parts[2].toLongOrNull() ?: 0L
-                    if (file.exists()) {
-                        index[key] = CacheEntry(file, size, System.currentTimeMillis())
-                        totalSize += size
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            // Corrupt index — start fresh
-            index.clear()
-            totalSize = 0
-        }
-    }
-
-    private fun saveIndex() {
-        try {
-            indexFile.writeText(index.entries.joinToString("\n") { (key, entry) ->
-                "$key\t${entry.file.name}\t${entry.size}"
-            })
-        } catch (_: Exception) {
-            // Best effort — cache still works in-memory for this session
         }
     }
 }

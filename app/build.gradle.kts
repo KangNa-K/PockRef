@@ -7,11 +7,6 @@ import com.android.build.api.dsl.ApkSigningConfig
 import java.io.File
 import java.util.Properties
 
-val coreMode = providers.gradleProperty("coreMode").orElse("KOTLIN").map {
-    it.uppercase().also { mode ->
-        require(mode in setOf("KOTLIN", "SHADOW", "RUST")) { "Invalid coreMode $mode" }
-    }
-}
 val nativeBindings = layout.buildDirectory.dir("generated/rust/kotlin")
 val nativeLibraries = layout.buildDirectory.dir("generated/rust/jniLibs")
 val nativeAbis = providers.gradleProperty("nativeAbis").orElse("arm64-v8a,armeabi-v7a,x86_64,x86").map { value ->
@@ -59,10 +54,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk.abiFilters.addAll(nativeAbis.get().split(',').map(String::trim))
 
-        versionCode = 68
-        versionName = "2.7.0"
-        buildConfigField("String", "POCKREF_CORE_MODE", "\"${coreMode.get()}\"")
-
+        versionCode = 69
+        versionName = "2.8.0"
         vectorDrawables {
             useSupportLibrary = true
         }

@@ -49,9 +49,11 @@ class AutoSaveManager internal constructor(
             encodeScene(scene, temp, "custom")
             // Read back before committing; a failed checkpoint must block installation.
             val validator = PurSceneCodec().also { it.initCacheDir(appContext.cacheDir) }
+            var validatedScene: PockRefScene? = null
             try {
-                validator.readFromFile(temp)
+                validatedScene = validator.readFromFile(temp)
             } finally {
+                validatedScene?.let(validator::releaseSceneSources)
                 validator.imageLazyLoader.release()
                 validator.imageDecoder.release()
             }
@@ -287,7 +289,13 @@ class AutoSaveManager internal constructor(
 
     private fun readScene(file: File): PockRefScene {
         val scene = codec.readFromFile(file)
-        return coreReader?.invoke(file, scene) ?: scene
+        val reader = coreReader ?: return scene
+        var compactedScene: PockRefScene? = null
+        return try {
+            reader.invoke(file, scene).also { compactedScene = it }
+        } finally {
+            codec.releaseSceneSources(scene, compactedScene)
+        }
     }
 
     private fun computeSceneHash(scene: PockRefScene): String = AutoSaveHash.compute(codec, scene)

@@ -35,14 +35,10 @@ class CoreSnapTest {
         val delta = SnapEngine.SnapDelta(dx, dy)
         val expectedProximity = SnapEngine.measureClosestTargetDistance(delta, ids, images)
         val expectedResult = SnapEngine.compute(delta, ids, images, threshold)
-        val native = CoreSnap(CoreMode.RUST) { message, error -> diagnostics += "$message $error" }
+        val native = CoreSnap() { message, error -> diagnostics += "$message $error" }
             .evaluate(delta, ids, images, threshold) { error("RUST used Kotlin snap fallback") }
         assertEquals(expectedProximity, native.proximity)
         assertEquals(expectedResult, native.snapResult)
-        val shadow = CoreSnap(CoreMode.SHADOW) { message, error -> diagnostics += "$message $error" }
-            .evaluate(delta, ids, images, threshold)
-        assertEquals(expectedProximity, shadow.proximity)
-        assertEquals(expectedResult, shadow.snapResult)
         assertTrue(diagnostics.toString(), diagnostics.isEmpty())
         return native
     }
@@ -125,22 +121,11 @@ class CoreSnapTest {
         }
     }
 
-    @Test fun shadowReportsDiscrepancyAndReturnsKotlinEvaluation() {
-        val images = listOf(image("a"), image("b", 1f, 1f))
-        val delta = SnapEngine.SnapDelta(0f, 0f)
-        val expected = CoreSnap.Evaluation(null) { SnapEngine.SnapResult(delta, null) }
-        val diagnostics = mutableListOf<String>()
-        val result = CoreSnap(CoreMode.SHADOW) { message, _ -> diagnostics += message }
-            .evaluate(delta, setOf("a"), images, 15f) { expected }
-        assertSame(expected, result)
-        assertEquals(listOf("SHADOW snap discrepancy"), diagnostics)
-    }
-
     @Test fun nativeBudgetAllowsOneQueryPerFrameAndPreservesEveryEventsFeedback() {
         val frames = TestFrames()
         val budget = CoreFrameQueryBudget(frames::post, frames::remove)
         var nativeQueries = 0
-        val snap = CoreSnap(CoreMode.RUST, budget, nativeQuery = { images, ids, dx, dy, threshold ->
+        val snap = CoreSnap(budget, nativeQuery = { images, ids, dx, dy, threshold ->
             nativeQueries++
             geometrySnap(images, ids, dx, dy, threshold)
         }) { message, error -> throw AssertionError(message, error) }
@@ -178,7 +163,7 @@ class CoreSnapTest {
         val frames = TestFrames()
         val budget = CoreFrameQueryBudget(frames::post, frames::remove)
         var nativeQueries = 0
-        val snap = CoreSnap(CoreMode.SHADOW, budget, nativeQuery = { images, ids, dx, dy, threshold ->
+        val snap = CoreSnap(budget, nativeQuery = { images, ids, dx, dy, threshold ->
             nativeQueries++
             geometrySnap(images, ids, dx, dy, threshold)
         }) { message, error -> throw AssertionError(message, error) }
@@ -207,7 +192,7 @@ class CoreSnapTest {
         val frames = TestFrames()
         val budget = CoreFrameQueryBudget(frames::post, frames::remove)
         var nativeQueries = 0
-        val snap = CoreSnap(CoreMode.RUST, budget, nativeQuery = { images, ids, dx, dy, threshold ->
+        val snap = CoreSnap(budget, nativeQuery = { images, ids, dx, dy, threshold ->
             nativeQueries++
             geometrySnap(images, ids, dx, dy, threshold)
         }) { message, error -> throw AssertionError(message, error) }
@@ -235,7 +220,7 @@ class CoreSnapTest {
         val frames = TestFrames()
         val budget = CoreFrameQueryBudget(frames::post, frames::remove)
         var nativeQueries = 0
-        val snap = CoreSnap(CoreMode.RUST, budget, nativeQuery = { images, ids, dx, dy, threshold ->
+        val snap = CoreSnap(budget, nativeQuery = { images, ids, dx, dy, threshold ->
             nativeQueries++
             geometrySnap(images, ids, dx, dy, threshold)
         }) { message, error -> throw AssertionError(message, error) }
@@ -268,7 +253,7 @@ class CoreSnapTest {
         val budget = CoreFrameQueryBudget(frames::post, frames::remove)
         val diagnostics = mutableListOf<String>()
         var nativeQueries = 0
-        val snap = CoreSnap(CoreMode.RUST, budget, nativeQuery = { _, _, _, _, _ ->
+        val snap = CoreSnap(budget, nativeQuery = { _, _, _, _, _ ->
             nativeQueries++
             throw IllegalStateException("Native snap unavailable")
         }) { message, _ -> diagnostics += message }
@@ -291,38 +276,15 @@ class CoreSnapTest {
         }
     }
 
-    @Test fun kotlinModeLeavesNativeBudgetUnused() {
-        val frames = TestFrames()
-        val budget = CoreFrameQueryBudget(frames::post, frames::remove)
-        val snap = CoreSnap(CoreMode.KOTLIN, budget, nativeQuery = { _, _, _, _, _ ->
-            error("Kotlin mode invoked native snap")
-        }) { message, error -> throw AssertionError(message, error) }
-        val images = listOf(image("a"), image("b", 1f, 1f))
-        val delta = SnapEngine.SnapDelta(0f, 0f)
-        try {
-            repeat(100) {
-                assertEquals(SnapEngine.compute(delta, setOf("a"), images, 15f),
-                    snap.evaluate(delta, setOf("a"), images, 15f).snapResult)
-            }
-            assertEquals(0, frames.posts)
-            assertTrue(budget.tryAcquire())
-            assertEquals(1, frames.posts)
-        } finally {
-            budget.close()
-        }
-    }
-
-    @Test fun kotlinModeAndInvalidNativeRequestsUseLegacyEvaluation() {
+    @Test fun invalidNativeRequestsUseKotlinFallback() {
         val images = listOf(image("a"), image("b", 1f, 1f))
         val delta = SnapEngine.SnapDelta(0f, 0f)
         val expected = CoreSnap.Evaluation(null) { SnapEngine.SnapResult(delta, null) }
         val diagnostics = mutableListOf<String>()
-        fun adapter(mode: CoreMode) = CoreSnap(mode) { message, _ -> diagnostics += message }
-        assertSame(expected, adapter(CoreMode.KOTLIN).evaluate(delta, setOf("a"), images, 15f) { expected })
-        assertTrue(diagnostics.isEmpty())
-        assertSame(expected, adapter(CoreMode.RUST).evaluate(delta, setOf("a"), images, Float.NaN) { expected })
+        val snap = CoreSnap { message, _ -> diagnostics += message }
+        assertSame(expected, snap.evaluate(delta, setOf("a"), images, Float.NaN) { expected })
         val oversized = List(4097) { images.first().copy(id = "image-$it") }
-        assertSame(expected, adapter(CoreMode.RUST).evaluate(delta, setOf("a"), oversized, 15f) { expected })
+        assertSame(expected, snap.evaluate(delta, setOf("a"), oversized, 15f) { expected })
         assertEquals(2, diagnostics.size)
     }
 
