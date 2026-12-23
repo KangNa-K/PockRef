@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pockref.app.model.PockRefUiState
@@ -185,7 +186,9 @@ private fun SelectionModes(mode: Int, segment: Dp, change: (Int) -> Unit) {
             .background(CanvasToolColors.foreground.copy(alpha = .055f)),
         contentAlignment = Alignment.CenterStart,
     ) {
-        Box(Modifier.offset(x = offset).then(segmentSize).background(CanvasToolColors.selected, shape))
+        Box(Modifier.offset { IntOffset(offset.roundToPx(), 0) }
+            .then(segmentSize)
+            .background(CanvasToolColors.selected, shape))
         Row {
             modeTitles.forEachIndexed { index, title ->
                 Box(segmentSize.selectable(selected = mode == index, role = Role.Tab) {

@@ -7,6 +7,7 @@ import android.graphics.ImageDecoder
 import android.graphics.Rect
 import android.os.Build
 import android.util.Log
+import androidx.core.graphics.get
 import androidx.core.graphics.scale
 import com.pockref.app.model.SceneImage
 import java.io.File
@@ -324,7 +325,7 @@ class SceneImageDecoder(
         synchronized(originalSampleTiles) {
             val cached = originalSampleTiles[key]
             if (cached != null && !cached.isRecycled) {
-                return cached.getPixel(sourceX % ORIGINAL_SAMPLE_TILE_EDGE, sourceY % ORIGINAL_SAMPLE_TILE_EDGE)
+                return cached[sourceX % ORIGINAL_SAMPLE_TILE_EDGE, sourceY % ORIGINAL_SAMPLE_TILE_EDGE]
             }
             if (cached != null) originalSampleTiles.remove(key)
         }
@@ -334,7 +335,7 @@ class SceneImageDecoder(
             val existing = originalSampleTiles[key]
             if (existing != null && !existing.isRecycled) {
                 tile.recycle()
-                return existing.getPixel(sourceX % ORIGINAL_SAMPLE_TILE_EDGE, sourceY % ORIGINAL_SAMPLE_TILE_EDGE)
+                return existing[sourceX % ORIGINAL_SAMPLE_TILE_EDGE, sourceY % ORIGINAL_SAMPLE_TILE_EDGE]
             }
             originalSampleTiles[key] = tile
             while (originalSampleTiles.size > ORIGINAL_SAMPLE_CACHE_TILES) {
@@ -342,7 +343,7 @@ class SceneImageDecoder(
                 originalSampleTiles.remove(eldest.key)
                 if (!eldest.value.isRecycled) eldest.value.recycle()
             }
-            return tile.getPixel(sourceX % ORIGINAL_SAMPLE_TILE_EDGE, sourceY % ORIGINAL_SAMPLE_TILE_EDGE)
+            return tile[sourceX % ORIGINAL_SAMPLE_TILE_EDGE, sourceY % ORIGINAL_SAMPLE_TILE_EDGE]
         }
     }
 

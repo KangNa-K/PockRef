@@ -106,9 +106,12 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Every incoming Messenger message is checked against the KeyWeave
+             UID and signing certificate in KeyWeaveBridgeService.trusted(). -->
         <service
             android:name=".KeyWeaveBridgeService"
-            android:exported="true" />
+            android:exported="true"
+            tools:ignore="ExportedService" />
 
         <service
             android:name=".FloatingWindowService"

@@ -567,7 +567,6 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         transformController.close()
         coreCoordinator.close()
-        super.onCleared()
     }
 
     private fun startAutoSaveLoop() {

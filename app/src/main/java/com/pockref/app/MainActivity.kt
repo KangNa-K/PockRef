@@ -1,5 +1,6 @@
 package com.pockref.app
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -41,6 +42,10 @@ class MainActivity : ComponentActivity() {
     private var handleShortcut: ((CanvasShortcut) -> Boolean)? = null
     private val consumedKeys = mutableSetOf<Int>()
 
+    // ComponentActivity marks this callback as library-group restricted even
+    // though overriding it and forwarding to super is the documented Activity
+    // input path. Keep the suppression local to this required bridge.
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
         if (event.action == KeyEvent.ACTION_UP && consumedKeys.remove(code)) return true

@@ -410,6 +410,7 @@ class FloatingWindowService : Service() {
         windowManager.addView(view, params)
     }
 
+    @SuppressLint("RtlHardcoded")
     private fun createLayoutParams(): WindowManager.LayoutParams {
         val metrics = screenMetrics()
         val topInset = statusBarInsetPx()
@@ -453,7 +454,7 @@ class FloatingWindowService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            // MotionEvent.rawX and the drag geometry use physical screen coordinates.
+            // MotionEvent.rawX and LayoutParams.x use physical left-origin coordinates.
             gravity = Gravity.TOP or Gravity.LEFT
             this.x = x
             this.y = y
@@ -557,6 +558,7 @@ class FloatingWindowService : Service() {
         showBubble()
     }
 
+    @SuppressLint("RtlHardcoded")
     private fun showBubble() {
         if (bubbleView != null) return
         val metrics = screenMetrics()
@@ -576,6 +578,8 @@ class FloatingWindowService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
+            // The bubble drag also stores LayoutParams.x from rawX, so this must
+            // remain anchored to the physical left edge in RTL layouts.
             gravity = Gravity.TOP or Gravity.LEFT
             x = preferences().getInt(
                 KEY_BUBBLE_X,

@@ -712,7 +712,7 @@ class PurFileParser {
                 // Older Android files used full-image native bounds but already stored the
                 // visible size in the matrix. Preserve that size when recovering their crop.
                 // New files and desktop crops derive both size and center from native bounds.
-                val crop = nativeCrop ?: legacyCrop?.takeUnless { metadata?.optBoolean("nativeCropBounds", false) == true }
+                val crop = nativeCrop ?: legacyCrop?.takeUnless { metadata.optBoolean("nativeCropBounds", false) }
                 val sourceCrop = nativeCrop ?: CropRect()
                 val center = combined.applyingTo(
                     width * (sourceCrop.left.toDouble() + sourceCrop.right) / 2.0,

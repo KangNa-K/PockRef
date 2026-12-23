@@ -23,7 +23,7 @@ val sdkProperties = Properties().apply {
 val androidSdkPath = providers.environmentVariable("ANDROID_HOME")
     .orElse(providers.environmentVariable("ANDROID_SDK_ROOT"))
     .orElse(sdkProperties.getProperty("sdk.dir", ""))
-val buildRustCore by tasks.registering(Exec::class) {
+val buildRustCore = tasks.register<Exec>("buildRustCore") {
     group = "build"
     description = "Build the Rust engine, UniFFI Kotlin bindings and Android libraries"
     workingDir(rootProject.projectDir)
@@ -50,7 +50,7 @@ android {
     defaultConfig {
         applicationId = "com.pockref.app"
         minSdk = 24
-        targetSdk = 34
+        targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk.abiFilters.addAll(nativeAbis.get().split(',').map(String::trim))
 
@@ -148,14 +148,22 @@ android {
 
     sourceSets.getByName("main") {
         kotlin.directories.add(nativeBindings.get().asFile.absolutePath)
-        jniLibs.srcDir(nativeLibraries.get().asFile)
+        jniLibs.directories.add(nativeLibraries.get().asFile.absolutePath)
     }
-    sourceSets.getByName("androidTest").assets.srcDir(rootProject.file("native/fixtures"))
+    sourceSets.getByName("androidTest").assets.directories.add(rootProject.file("native/fixtures").absolutePath)
 
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        // Compress the native libraries in the universal APK for GitHub downloads.
+        // Android extracts the libraries for the device's ABI at install time.
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
     }
 }
 
@@ -176,11 +184,11 @@ dependencies {
 
     implementation(composeBom)
 
-    implementation("androidx.core:core-ktx:1.19.1")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
-    implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
+    implementation("androidx.core:core-ktx:1.20.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
