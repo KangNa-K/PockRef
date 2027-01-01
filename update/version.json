@@ -1,9 +1,9 @@
 {
-  "versionCode": 69,
-  "versionName": "2.8.0",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/911379887",
-  "sha256": "843c194dcea2038274fe49cfc9d9295b7cea05ab291b513f68545931e881872e",
-  "size": 17947076,
-  "notes": "# PockRef 2.8.0\n\n- 修复应用缓存和数据持续膨胀的问题，启动时清理过期的图片源文件、Core 临时目录、优化备份和中断写入。\n- 保留自动保存和升级恢复文件，避免清理过程影响未完成的恢复操作。\n- 优化 PUR 场景图片资源生命周期，释放场景编解码过程中产生的临时源文件。\n- 优化磁盘缩略图缓存，校准实际占用、清理孤儿 WebP 文件并限制缓存上限为 64 MiB。\n- 修复图片优化取消或保存失败时撤销备份可能被误删的问题。\n- 改进大尺寸 PUR 场景的渲染和解码调度，降低加载过程中的内存和性能压力。\n",
-  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.8.0"
+  "versionCode": 70,
+  "versionName": "2.9.0",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/983297973",
+  "sha256": "0cc7c0199e910b96c8d50136ccc5310edd55532d4e3d16df5c5c0c9205248a59",
+  "size": 22515294,
+  "notes": "# PockRef 2.9.0\n\n- 支持从文件选择器或其他应用导入 GLB 3D 模型，并将模型预览放到参考图板上。\n- 选中模型即可打开 3D 编辑器，调整视角、缩放和光照，保存后更新图板上的预览。悬浮窗也支持编辑。\n- PUR 场景和自动保存会保留原始模型与视角设置，重新打开后可继续编辑。\n",
+  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.9.0"
 }
