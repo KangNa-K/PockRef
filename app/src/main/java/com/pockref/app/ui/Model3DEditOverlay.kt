@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -55,6 +56,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.pockref.app.model.Model3DEditSession
 import com.pockref.app.model.Model3DView
 import com.pockref.app.model.SceneImage
+import com.pockref.app.model3d.Model3DFraming
 import com.pockref.app.model3d.Model3DRenderer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
@@ -73,19 +75,25 @@ private val modelPresets = listOf(
 private data class ModelFrame(val image: SceneImage, val scale: Float, val offset: Offset) {
     val width = (image.displaySize.width * image.scale * scale).coerceAtLeast(1f)
     val height = (image.displaySize.height * image.scale * scale).coerceAtLeast(1f)
+    val aspect = (image.displaySize.width.toDouble() / image.displaySize.height)
+        .takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+    private val radians = Math.toRadians(image.rotationDegrees.toDouble())
+    private val cosine = cos(radians).toFloat()
+    private val sine = sin(radians).toFloat()
 
     fun center(size: IntSize): Offset = Offset(size.width / 2f, size.height / 2f) + offset +
         image.center * scale
 
-    fun local(delta: Offset): Offset {
-        val radians = Math.toRadians(image.rotationDegrees.toDouble())
-        val c = cos(radians).toFloat()
-        val s = sin(radians).toFloat()
-        return Offset(
-            (c * delta.x + s * delta.y) * if (image.flipX) -1f else 1f,
-            (-s * delta.x + c * delta.y) * if (image.flipY) -1f else 1f,
-        )
-    }
+    fun local(delta: Offset): Offset = Offset(
+        (cosine * delta.x + sine * delta.y) * if (image.flipX) -1f else 1f,
+        (-sine * delta.x + cosine * delta.y) * if (image.flipY) -1f else 1f,
+    )
+
+    // Bound the canvas in the rotated texture's axes so every canvas corner is covered.
+    fun viewportSize(size: IntSize): Offset = Offset(
+        abs(cosine) * size.width + abs(sine) * size.height,
+        abs(sine) * size.width + abs(cosine) * size.height,
+    )
 
     fun contains(point: Offset, size: IntSize): Boolean {
         val local = local(point - center(size))
@@ -122,17 +130,17 @@ internal fun Model3DEditOverlay(
 
     fun finish() {
         if (isSaving) return
-        if (view == original.view) {
-            dispatch(PockRefAction.CancelModel3DEdit)
-            return
-        }
         val active = renderer ?: return
-        val result = view
+        val draft = view
         isSaving = true
         scope.launch {
             try {
-                val preview = active.snapshot(result, 2048)
-                dispatch(PockRefAction.CommitModel3DEdit(image.id, original, result, preview))
+                val preview = active.snapshotForEdit(draft, original.view, frame.aspect)
+                if (preview == null) {
+                    dispatch(PockRefAction.CancelModel3DEdit)
+                } else {
+                    dispatch(PockRefAction.CommitModel3DEdit(image.id, original, preview.view, preview.png))
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -186,7 +194,7 @@ internal fun Model3DEditOverlay(
                     if (pressed > 1) multiTouch = true
                     val pan = startFrame.local(event.calculatePan())
                     if (pan != Offset.Zero || multiTouch) tap = false
-                    if (inModel && !isSaving && renderer != null) {
+                    if (!isSaving && renderer != null) {
                         if (pressed >= 2) {
                             update(view.copy(
                                 zoom = (view.zoom * event.calculateZoom()).coerceIn(.3f, 5f),
@@ -324,52 +332,62 @@ private fun LightDirectionPad(
 }
 
 @Composable
-private fun ModelTexture(renderer: Model3DRenderer, frame: ModelFrame, onLiveVisibility: (Boolean) -> Unit) {
-    val showFrame by rememberUpdatedState(onLiveVisibility)
-    // Keep the native buffer bounded when the user has zoomed far into the 2D canvas.
-    val renderScale = minOf(1f, 1536f / maxOf(frame.width, frame.height))
-    val textureWidth = (frame.width * renderScale).roundToInt().coerceAtLeast(1)
-    val textureHeight = (frame.height * renderScale).roundToInt().coerceAtLeast(1)
-    Layout(
-        modifier = Modifier.fillMaxSize(),
-        content = {
-            AndroidView(
-                modifier = Modifier.graphicsLayer {
-                    rotationZ = frame.image.rotationDegrees
-                    scaleX = frame.width / textureWidth * if (frame.image.flipX) -1f else 1f
-                    scaleY = frame.height / textureHeight * if (frame.image.flipY) -1f else 1f
-                },
-                factory = { context ->
-                    TextureView(context).apply {
-                        isOpaque = false
-                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                            override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-                                renderer.attach(Surface(texture), width, height)
-                            }
+private fun ModelTexture(renderer: Model3DRenderer, frame: ModelFrame, onLiveVisibility: (Boolean) -> Unit) =
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val size = IntSize(constraints.maxWidth, constraints.maxHeight)
+        if (size.width == 0 || size.height == 0) return@BoxWithConstraints
+        val viewport = frame.viewportSize(size)
+        val center = frame.local(frame.center(size) - Offset(size.width / 2f, size.height / 2f))
+        val framing = Model3DFraming(
+            aspect = frame.aspect,
+            scaleX = frame.width.toDouble() / viewport.x,
+            scaleY = frame.height.toDouble() / viewport.y,
+            shiftX = center.x.toDouble() / viewport.x,
+            shiftY = -center.y.toDouble() / viewport.y,
+        )
+        LaunchedEffect(renderer, framing) { renderer.setFraming(framing) }
+        val showFrame by rememberUpdatedState(onLiveVisibility)
+        val renderScale = minOf(1f, 1536f / maxOf(viewport.x, viewport.y))
+        val textureWidth = (viewport.x * renderScale).roundToInt().coerceAtLeast(1)
+        val textureHeight = (viewport.y * renderScale).roundToInt().coerceAtLeast(1)
+        Layout(
+            modifier = Modifier.fillMaxSize(),
+            content = {
+                AndroidView(
+                    modifier = Modifier.graphicsLayer {
+                        rotationZ = frame.image.rotationDegrees
+                        scaleX = viewport.x / textureWidth * if (frame.image.flipX) -1f else 1f
+                        scaleY = viewport.y / textureHeight * if (frame.image.flipY) -1f else 1f
+                    },
+                    factory = { context ->
+                        TextureView(context).apply {
+                            isOpaque = false
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+                                    renderer.attach(Surface(texture), width, height)
+                                }
 
-                            override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
-                                renderer.resize(width, height)
-                            }
+                                override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
+                                    renderer.resize(width, height)
+                                }
 
-                            override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = showFrame(true)
+                                override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = showFrame(true)
 
-                            override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                                showFrame(false)
-                                renderer.detach { texture.release() }
-                                return false
+                                override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                                    showFrame(false)
+                                    renderer.detach { texture.release() }
+                                    return false
+                                }
                             }
                         }
-                    }
-                },
-            )
-        },
-    ) { measurables, constraints ->
-        val texture = measurables.single().measure(Constraints.fixed(textureWidth, textureHeight))
-        val size = IntSize(constraints.maxWidth, constraints.maxHeight)
-        val center = frame.center(size)
-        layout(size.width, size.height) {
-            texture.place((center.x - textureWidth / 2f).roundToInt(),
-                (center.y - textureHeight / 2f).roundToInt())
+                    },
+                )
+            },
+        ) { measurables, constraints ->
+            val texture = measurables.single().measure(Constraints.fixed(textureWidth, textureHeight))
+            val size = IntSize(constraints.maxWidth, constraints.maxHeight)
+            layout(size.width, size.height) {
+                texture.place((size.width - textureWidth) / 2, (size.height - textureHeight) / 2)
+            }
         }
     }
-}

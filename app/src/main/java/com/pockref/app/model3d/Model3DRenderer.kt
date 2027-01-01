@@ -45,6 +45,17 @@ import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.math.tan
 
+/** Places the board item's original projection inside the larger editor viewport. */
+internal data class Model3DFraming(
+    val aspect: Double = 1.0,
+    val scaleX: Double = 1.0,
+    val scaleY: Double = 1.0,
+    val shiftX: Double = 0.0,
+    val shiftY: Double = 0.0,
+)
+
+internal data class Model3DPreview(val view: Model3DView, val png: ByteArray)
+
 /**
  * One on-demand Filament session. The same camera, scene and alpha pipeline feed the
  * TextureView swap chain and the offscreen PNG preview.
@@ -65,6 +76,7 @@ class Model3DRenderer(private val source: CoreSourceRef) : AutoCloseable {
     private var width = 0
     private var height = 0
     private var view = Model3DView()
+    private var framing: Model3DFraming? = null
     private var frameScheduled = false
     private var frameRetries = 0
     private val frameCallback = Choreographer.FrameCallback(::renderFrame)
@@ -93,11 +105,25 @@ class Model3DRenderer(private val source: CoreSourceRef) : AutoCloseable {
      * Returns transparent sRGB PNG data. Rendering uses the worker thread and PNG encoding
      * runs on a separate dispatcher so it cannot block live gesture frames.
      */
-    suspend fun snapshot(view: Model3DView, side: Int = 1024): ByteArray {
+    suspend fun snapshot(view: Model3DView, side: Int = 1024): ByteArray =
+        snapshot(view, side, aspect = 1.0)
+
+    internal suspend fun snapshotForEdit(
+        draft: Model3DView, original: Model3DView, aspect: Double,
+    ): Model3DPreview? {
+        val side = 2048
+        val fitted = onRenderer {
+            checkNotNull(session).fitPreview(draft, aspect, side)
+        }
+        if (fitted == original) return null
+        return Model3DPreview(fitted, snapshot(fitted, side, aspect))
+    }
+
+    private suspend fun snapshot(view: Model3DView, side: Int, aspect: Double): ByteArray {
         require(side == 1024 || side == 2048) { "3D preview must be 1024 or 2048 pixels square." }
         val readback = CompletableDeferred<ByteBuffer>()
         onRenderer { checkNotNull(session) { "Initialize the 3D model before taking a snapshot." }
-            .capture(view, side, handler, readback) }
+            .capture(view, side, aspect, handler, readback) }
         val pixels = withTimeoutOrNull(READBACK_TIMEOUT_MS) { readback.await() }
             ?: throw IOException("The 3D renderer did not return a preview.")
         return withContext(Dispatchers.Default) {
@@ -174,6 +200,15 @@ class Model3DRenderer(private val source: CoreSourceRef) : AutoCloseable {
         }
     }
 
+    internal fun setFraming(framing: Model3DFraming) {
+        postOpen {
+            if (this.framing != framing) {
+                this.framing = framing
+                requestFrame()
+            }
+        }
+    }
+
     override fun close() {
         synchronized(lifecycleLock) {
             if (closed) return
@@ -223,7 +258,7 @@ class Model3DRenderer(private val source: CoreSourceRef) : AutoCloseable {
     }
 
     private fun scheduleFrame() {
-        if (frameScheduled || closed || swapChain == null || width < 1 || height < 1) return
+        if (frameScheduled || closed || swapChain == null || framing == null || width < 1 || height < 1) return
         frameScheduled = true
         Choreographer.getInstance().postFrameCallback(frameCallback)
     }
@@ -232,9 +267,10 @@ class Model3DRenderer(private val source: CoreSourceRef) : AutoCloseable {
         frameScheduled = false
         val loaded = session ?: return
         val chain = swapChain ?: return
+        val framing = framing ?: return
         if (closed || width < 1 || height < 1 || surface?.isValid != true) return
         updateLive {
-            if (!loaded.draw(chain, width, height, view, frameTimeNanos) && frameRetries++ < MAX_SKIPPED_FRAMES) {
+            if (!loaded.draw(chain, width, height, view, framing, frameTimeNanos) && frameRetries++ < MAX_SKIPPED_FRAMES) {
                 scheduleFrame()
             }
         }
@@ -289,6 +325,7 @@ private class FilamentSession : AutoCloseable {
     private var whiteDoubleSided: MaterialInstance? = null
     private var isWhite = false
     private lateinit var center: FloatArray
+    private lateinit var normalizedExtent: FloatArray
     private var scale = 1f
     private var rootTransform = 0
     private val transform = FloatArray(16)
@@ -321,6 +358,7 @@ private class FilamentSession : AutoCloseable {
             throw IOException("The 3D model has invalid or empty bounds.")
         }
         scale = normalizedScale
+        normalizedExtent = FloatArray(3) { extent[it] * scale }
         rootTransform = engine.transformManager.getInstance(asset.root)
         asset.releaseSourceData()
 
@@ -351,9 +389,12 @@ private class FilamentSession : AutoCloseable {
         engine.flushAndWait()
     }
 
-    fun draw(chain: SwapChain, width: Int, height: Int, view: Model3DView, frameTimeNanos: Long): Boolean {
+    fun draw(
+        chain: SwapChain, width: Int, height: Int, view: Model3DView,
+        framing: Model3DFraming, frameTimeNanos: Long,
+    ): Boolean {
         val renderer = checkNotNull(renderer)
-        applyView(view, width, height)
+        applyView(view, width, height, framing)
         if (!renderer.beginFrame(chain, frameTimeNanos)) return false
         try {
             renderer.render(checkNotNull(filamentView))
@@ -363,13 +404,15 @@ private class FilamentSession : AutoCloseable {
         return true
     }
 
-    fun capture(view: Model3DView, side: Int, handler: Handler, readback: CompletableDeferred<ByteBuffer>) {
+    fun capture(
+        view: Model3DView, side: Int, aspect: Double, handler: Handler, readback: CompletableDeferred<ByteBuffer>,
+    ) {
         val engine = checkNotNull(engine)
         val pixels = ByteBuffer.allocateDirect(side * side * 4)
         val renderer = captureRenderer ?: createRenderer(engine).also { captureRenderer = it }
         val chain = engine.createSwapChain(side, side, SwapChainFlags.CONFIG_TRANSPARENT)
         try {
-            applyView(view, side, side)
+            applyView(view, side, side, Model3DFraming(aspect = aspect))
             if (!renderer.beginFrame(chain, 0)) {
                 throw IOException("Filament could not start an offscreen 3D frame.")
             }
@@ -393,22 +436,70 @@ private class FilamentSession : AutoCloseable {
         }
     }
 
-    private fun applyView(view: Model3DView, width: Int, height: Int) {
-        val engine = checkNotNull(engine)
+    private fun setModelRotation(view: Model3DView) {
         val yaw = view.yaw.bounded(-180f, 180f, 0f)
         val pitch = view.pitch.bounded(-90f, 90f, 0f)
-        val zoom = view.zoom.bounded(0.3f, 5f, 1f)
         Matrix.setRotateM(transform, 0, pitch, 1f, 0f, 0f)
         Matrix.rotateM(transform, 0, -yaw, 0f, 1f, 0f)
+    }
+
+    fun fitPreview(view: Model3DView, aspect: Double, side: Int): Model3DView {
+        setModelRotation(view)
+        // Filament's camera shift is a fraction of the full viewport span.
+        val xScale = 2.0 * maxOf(1.0, aspect) * TAN_HALF_FOV
+        val yScale = 2.0 * maxOf(1.0, 1.0 / aspect) * TAN_HALF_FOV
+        val corner = FloatArray(4)
+        val rotated = FloatArray(4)
+        var minX = 0.0
+        var maxX = 0.0
+        var minY = 0.0
+        var maxY = 0.0
+        // Project the eight corners of the centered model bounds at 1x zoom. All
+        // corners are in front of the camera, so these extrema enclose the mesh.
+        for (index in 0..7) {
+            for (axis in 0..2) {
+                corner[axis] = if (index and (1 shl axis) == 0) -normalizedExtent[axis] else normalizedExtent[axis]
+            }
+            Matrix.multiplyMV(rotated, 0, transform, 0, corner, 0)
+            val depth = CAMERA_DISTANCE - rotated[2]
+            val x = rotated[0] / (depth * xScale)
+            val y = -rotated[1] / (depth * yScale)
+            minX = minOf(minX, x)
+            maxX = maxOf(maxX, x)
+            minY = minOf(minY, y)
+            maxY = maxOf(maxY, y)
+        }
+
+        val limit = 0.5 - PREVIEW_MARGIN_PIXELS.toDouble() / side
+        val zoom = minOf(
+            view.zoom.bounded(0.3f, 5f, 1f).toDouble(),
+            2.0 * limit / maxOf(maxX - minX, maxY - minY),
+        ).toFloat()
+        fun fitPan(pan: Float, min: Double, max: Double): Float {
+            val lower = maxOf(-1.0, -limit - min * zoom).toFloat()
+            val upper = minOf(1.0, limit - max * zoom).toFloat()
+            return pan.bounded(-1f, 1f, 0f).coerceIn(lower, maxOf(lower, upper))
+        }
+        return view.copy(zoom = zoom, panX = fitPan(view.panX, minX, maxX), panY = fitPan(view.panY, minY, maxY))
+    }
+
+    private fun applyView(view: Model3DView, width: Int, height: Int, framing: Model3DFraming) {
+        val engine = checkNotNull(engine)
+        val zoom = view.zoom.bounded(0.3f, 5f, 1f)
+        setModelRotation(view)
         Matrix.scaleM(transform, 0, scale, scale, scale)
         Matrix.translateM(transform, 0, -center[0], -center[1], -center[2])
         engine.transformManager.setTransform(rootTransform, transform)
 
-        val aspect = width.toDouble() / height
-        val fov = Math.toDegrees(2.0 * atan(tan(Math.toRadians(DEFAULT_FOV) / 2.0) / zoom))
+        val aspect = framing.aspect
+        val fov = Math.toDegrees(2.0 * atan(TAN_HALF_FOV / zoom))
         val direction = if (aspect >= 1.0) Camera.Fov.VERTICAL else Camera.Fov.HORIZONTAL
         camera.setProjection(fov, aspect, 0.1, 12.0, direction)
-        camera.setShift(view.panX.bounded(-1f, 1f, 0f).toDouble(), -view.panY.bounded(-1f, 1f, 0f).toDouble())
+        camera.setScaling(framing.scaleX, framing.scaleY)
+        camera.setShift(
+            framing.shiftX + view.panX.bounded(-1f, 1f, 0f) * framing.scaleX,
+            framing.shiftY - view.panY.bounded(-1f, 1f, 0f) * framing.scaleY,
+        )
         checkNotNull(filamentView).viewport = Viewport(0, 0, width, height)
 
         val lightYaw = Math.toRadians(view.lightYaw.bounded(-180f, 180f, -35f).toDouble())
@@ -534,7 +625,8 @@ private class FilamentSession : AutoCloseable {
 
     private companion object {
         const val CAMERA_DISTANCE = 4.0
-        const val DEFAULT_FOV = 35.0
+        val TAN_HALF_FOV = tan(Math.toRadians(35.0) / 2.0)
+        const val PREVIEW_MARGIN_PIXELS = 4
         const val KEY_LUX = 56_000f
     }
 }
