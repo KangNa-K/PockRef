@@ -54,8 +54,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk.abiFilters.addAll(nativeAbis.get().split(',').map(String::trim))
 
-        versionCode = 69
-        versionName = "2.8.0"
+        versionCode = 70
+        versionName = "2.9.0"
         vectorDrawables {
             useSupportLibrary = true
         }
