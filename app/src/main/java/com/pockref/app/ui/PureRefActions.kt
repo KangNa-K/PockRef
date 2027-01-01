@@ -200,7 +200,16 @@ sealed interface PockRefAction {
       val imageIds: Set<String>? = null,
   ) : PockRefAction
     data class UpdateCanvasViewport(val width: Float, val height: Float, val originInWindow: Offset? = null) : PockRefAction
-    data class ImportImages(val uris: List<Uri>) : PockRefAction
+    data class ImportImages(val uris: List<Uri>, val modelsOnly: Boolean = false) : PockRefAction
+    data class BeginModel3DEdit(val imageId: String, val floatingWindow: Boolean) : PockRefAction
+    data object CancelModel3DEdit : PockRefAction
+    data class CommitModel3DEdit(
+        val imageId: String,
+        val original: com.pockref.app.model.Model3D,
+        val view: com.pockref.app.model.Model3DView,
+        val preview: ByteArray,
+    ) : PockRefAction
+    data class Model3DEditError(val message: String) : PockRefAction
     /**
      * Import an image from the system clipboard. The ViewModel
      * reads [ClipboardManager] in an IO coroutine, decodes the

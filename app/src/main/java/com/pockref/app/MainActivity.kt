@@ -27,6 +27,7 @@ import com.pockref.app.data.RecoverySessionManager
 import com.pockref.app.data.shouldRestoreBackup
 import com.pockref.app.model.SelectionMode
 import com.pockref.app.model.isCanvasOpen
+import com.pockref.app.model.isGlbDocument
 import com.pockref.app.spen.SpenButtonDetector
 import com.pockref.app.spen.SpenMotionEventBridge
 import com.pockref.app.ui.PockRefAction
@@ -34,6 +35,7 @@ import android.view.KeyEvent
 import com.pockref.app.ui.CanvasShortcut
 import com.pockref.app.ui.PockRefApp
 import com.pockref.app.ui.PockRefViewModel
+import com.pockref.app.ui.isPurSceneFileName
 import com.pockref.app.ui.theme.PockRefTheme
 
 class MainActivity : ComponentActivity() {
@@ -145,7 +147,7 @@ class MainActivity : ComponentActivity() {
      * silently ignored here.
      */
     private fun dispatchSpenEvent(event: SpenButtonDetector.ButtonEvent) {
-        if (viewModel.uiState.value.markupModeActive) return
+        if (viewModel.uiState.value.markupModeActive || viewModel.uiState.value.model3DEdit != null) return
         when (event) {
             SpenButtonDetector.ButtonEvent.BoxStart -> {
                 viewModel.onAction(PockRefAction.SetSelectionMode(SelectionMode.BOX))
@@ -257,9 +259,11 @@ class MainActivity : ComponentActivity() {
         }
 
         window.decorView.setOnDragListener(dragListener)
-        val hasExternalOpenRequest = handleOpenIntent(intent)
-        if ((!hasExternalOpenRequest && viewModel.hasUpdateRecovery()) ||
-            shouldRestoreBackup(previousSessionActive, hasExternalOpenRequest, savedInstanceState != null)) {
+        val shouldRecover = viewModel.hasUpdateRecovery() ||
+            shouldRestoreBackup(
+                previousSessionActive, hasExternalOpenRequest = false, alreadyChecked = savedInstanceState != null,
+            )
+        if (!handleOpenIntent(intent, restoreBeforeModelImport = shouldRecover) && shouldRecover) {
             viewModel.restorePreviousSessionIfAvailable()
         }
     }
@@ -398,11 +402,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * If the activity was started (or resumed) with a VIEW/SEND intent carrying
-     * a `.pur` file, dispatch it to the ViewModel as [PockRefAction.OpenRecentScene].
-     */
-    private fun handleOpenIntent(intent: Intent?): Boolean {
+    private fun handleOpenIntent(intent: Intent?, restoreBeforeModelImport: Boolean = false): Boolean {
         val action = intent?.action ?: return false
         val uri: Uri? = when (action) {
             Intent.ACTION_VIEW -> intent.data
@@ -412,13 +412,21 @@ class MainActivity : ComponentActivity() {
             }
             else -> null
         }
-        if (uri != null && (intent.type == null || intent.type == "*/*" ||
-                intent.type.equals("application/octet-stream", ignoreCase = true) ||
-                uri.lastPathSegment?.endsWith(".pur", ignoreCase = true) == true)
-        ) {
+        if (uri == null) return false
+        val resolverMime = runCatching { contentResolver.getType(uri) }.getOrNull()
+        val name = viewModel.queryDisplayNameSync(uri) ?: uri.lastPathSegment
+        if (isGlbDocument(name, intent.type) || isGlbDocument(name, resolverMime)) {
+            if (restoreBeforeModelImport) viewModel.restorePreviousSessionIfAvailable()
+            viewModel.importExternalModel(uri)
+            return true
+        }
+        val isPurView = action == Intent.ACTION_VIEW && (intent.type == null || intent.type == "*/*" ||
+            intent.type.equals("application/octet-stream", ignoreCase = true))
+        if (isPurSceneFileName(name) || isPurSceneFileName(uri.lastPathSegment) || isPurView) {
             viewModel.onAction(PockRefAction.OpenRecentScene(uri.toString()))
             return true
         }
+        if (action == Intent.ACTION_SEND) viewModel.reportError("分享的文件不是 .glb 模型或 .pur 画板")
         return false
     }
 
@@ -428,7 +436,10 @@ class MainActivity : ComponentActivity() {
                 val mimeTypes = event.clipDescription?.let { desc ->
                     (0 until desc.mimeTypeCount).map { desc.getMimeType(it) }
                 } ?: emptyList()
-                mimeTypes.any { it.startsWith("image/") }
+                viewModel.uiState.value.model3DEdit == null && mimeTypes.any {
+                    it.startsWith("image/") || it == com.pockref.app.model.GLB_MIME_TYPE ||
+                        it == "application/octet-stream"
+                }
             }
             DragEvent.ACTION_DRAG_ENTERED -> {
                 viewModel.onAction(PockRefAction.SetDragOver(true))

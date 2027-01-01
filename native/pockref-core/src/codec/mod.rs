@@ -10,7 +10,7 @@
 //! Unsupported native annotations and masks return `unsupported: ...`, allowing
 //! the platform codec to take over. The codec performs ordinary container I/O.
 //!
-//! Custom PRFA versions 1 through 7 are readable and saves use version 7. Legacy
+//! Custom PRFA versions 1 through 8 are readable. Scenes with GLBs use version 8. Legacy
 //! supports the 20-byte image index with unmasked raster transforms. Its 12-byte
 //! desktop records, native item kinds, cropped saves, annotation overlay saves
 //! and WebP conversion require the platform codec. Packed wide-gamut Compose
@@ -28,6 +28,7 @@ mod binary;
 mod custom;
 mod legacy;
 mod markup;
+mod models;
 mod qt;
 mod scene;
 mod v2;

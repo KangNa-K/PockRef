@@ -7,6 +7,8 @@ import android.net.Uri
 import android.system.Os
 import android.util.Log
 import androidx.core.content.edit
+import com.pockref.app.core.CoreSourceRef
+import com.pockref.app.core.CoreSourceStore
 import com.pockref.app.model.PockRefScene
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -25,6 +27,7 @@ class AutoSaveManager internal constructor(
 ) {
 
     private val appContext = context.applicationContext
+    private val recoverySources by lazy { CoreSourceStore(appContext) }
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences("pockref_autosave", Context.MODE_PRIVATE)
 
@@ -289,10 +292,38 @@ class AutoSaveManager internal constructor(
 
     private fun readScene(file: File): PockRefScene {
         val scene = codec.readFromFile(file)
-        val reader = coreReader ?: return scene
         var compactedScene: PockRefScene? = null
         return try {
-            reader.invoke(file, scene).also { compactedScene = it }
+            val recovered = coreReader?.invoke(file, scene) ?: scene
+            // A later autosave can replace this file while the recovered scene is open.
+            // Native compaction usually handles this, including the static preview.
+            val backingPath = file.canonicalPath
+            val stable = if (recovered.images.any { it.model3D != null }) {
+                val retainedModels = mutableMapOf<CoreSourceRef, CoreSourceRef>()
+                recovered.copy(images = recovered.images.map { image ->
+                    val preview = if (image.sourcePath?.let { File(it).canonicalPath } == backingPath) {
+                        recoverySources.externalize(image)
+                    } else {
+                        image
+                    }
+                    val model = preview.model3D
+                    if (model != null && File(model.source.path).canonicalPath == backingPath) {
+                        val retained = retainedModels.getOrPut(model.source) {
+                            recoverySources.importSource(model.source).also { source ->
+                                check(model.source.hash == null || source.hash == model.source.hash) {
+                                    "恢复的 GLB 资源校验失败"
+                                }
+                            }
+                        }
+                        preview.copy(model3D = model.copy(source = retained))
+                    } else {
+                        preview
+                    }
+                })
+            } else {
+                recovered
+            }
+            stable.also { compactedScene = it }
         } finally {
             codec.releaseSceneSources(scene, compactedScene)
         }
@@ -410,7 +441,7 @@ internal object AutoSaveHash {
             override fun write(bytes: ByteArray, offset: Int, length: Int) = Unit
         }
         DigestOutputStream(sink, md).use { output ->
-            codec.write(scene, output)
+            codec.writeForAutoSaveHash(scene, output)
         }
         return md.digest().joinToString("") { "%02x".format(it) }
     }

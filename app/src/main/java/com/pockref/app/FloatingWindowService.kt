@@ -85,6 +85,7 @@ import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.pockref.app.ui.PockRefApp
+import com.pockref.app.ui.PockRefAction
 import com.pockref.app.ui.PockRefViewModel
 import com.pockref.app.ui.theme.PockRefTheme
 import com.pockref.app.spen.SpenButtonDetector
@@ -252,6 +253,11 @@ class FloatingWindowService : Service() {
         overlayOwner = null
         layoutParams = null
         bubbleLayoutParams = null
+        FloatingWindowSession.current()?.viewModel?.let { viewModel ->
+            if (viewModel.uiState.value.model3DEdit?.floatingWindow == true) {
+                viewModel.onAction(PockRefAction.CancelModel3DEdit)
+            }
+        }
         FloatingWindowSession.clear()
         super.onDestroy()
     }
@@ -451,6 +457,7 @@ class FloatingWindowService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {

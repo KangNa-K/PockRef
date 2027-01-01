@@ -6,13 +6,13 @@ use serde_json::{json, Value};
 
 use super::binary::{Reader, Writer, MAX_ITEMS};
 use super::scene::*;
-use super::{markup, unsupported, Result, Sources};
+use super::{markup, models, unsupported, Result, Sources};
 
 pub(super) fn read(path: &Path, file: File, sources: &mut Sources) -> Result<Value> {
     let mut r = Reader::new(file)?;
     r.skip(4)?;
     let version = r.u32le()?;
-    if !(1..=7).contains(&version) {
+    if !(1..=8).contains(&version) {
         return Err(unsupported("custom scene version"));
     }
     let mut scene = blank(version);
@@ -65,6 +65,9 @@ pub(super) fn read(path: &Path, file: File, sources: &mut Sources) -> Result<Val
     if version >= 7 {
         let metadata: Value = serde_json::from_str(&r.utf8()?)?;
         markup::decode(&mut scene, metadata.clone(), sources)?;
+        if version == 8 {
+            models::read_custom(&mut r, path, &mut scene, &metadata)?;
+        }
         restore_snapshot(&mut scene, &metadata, false)?;
     }
     if r.remaining()? != 0 {
@@ -74,11 +77,12 @@ pub(super) fn read(path: &Path, file: File, sources: &mut Sources) -> Result<Val
 }
 
 pub(super) fn write(file: &mut File, scene: &Value) -> Result<()> {
+    let images = sorted_images(scene);
+    let models = models::Prepared::new(&images, |_, image| text(image, "id", "").to_owned())?;
     file.write_all(b"PRFA")?;
-    file.u32le(7)?;
+    file.u32le(if models.is_empty() { 7 } else { 8 })?;
     file.utf8(text(scene, "name", "Scene"))?;
     file.u64le(color_bits(scene, "backgroundColor")?)?;
-    let images = sorted_images(scene);
     file.u32le(images.len() as u32)?;
     for image in images {
         file.utf8(text(image, "id", ""))?;
@@ -106,9 +110,10 @@ pub(super) fn write(file: &mut File, scene: &Value) -> Result<()> {
     write_groups(file, scene, None, true)?;
     let mut metadata = markup::metadata(scene)?;
     metadata[SNAPSHOT_KEY] = extension(scene, json!({}), json!({}), &metadata)?;
+    models.write_metadata(&mut metadata);
     let metadata = markup::encoded(&metadata)?;
     file.utf8(std::str::from_utf8(&metadata).map_err(|_| "invalid metadata UTF-8")?)?;
-    Ok(())
+    models.write_custom(file)
 }
 
 pub(super) fn posterize(value: u32) -> Value {

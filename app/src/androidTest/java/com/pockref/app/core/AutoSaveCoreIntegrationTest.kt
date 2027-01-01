@@ -8,10 +8,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.pockref.app.data.AutoSaveHash
 import com.pockref.app.data.AutoSaveManager
 import com.pockref.app.data.ImageSourceReader
 import com.pockref.app.data.PurSceneCodec
 import com.pockref.app.model.ImageAlignment
+import com.pockref.app.model.Model3D
+import com.pockref.app.model.Model3DView
 import com.pockref.app.model.PockRefScene
 import com.pockref.app.model.SceneGroup
 import com.pockref.app.model.SceneImage
@@ -19,6 +22,8 @@ import com.pockref.app.model.Size2D
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -26,6 +31,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -248,6 +254,142 @@ class AutoSaveCoreIntegrationTest {
         assertScene(oldScene, restored)
         assertNativeSucceeded()
         assertNoStagingFiles()
+    }
+
+    @Test
+    fun glbCodecsCrossReadV2AndV8AfterOriginalIsDeleted() = runBlocking(Dispatchers.IO) {
+        val glb = glbBytes()
+        val source = File(directory, "two-views.glb").apply { writeBytes(glb) }
+        val scene = glbScene(source)
+        val saved = listOf("custom", "pureRefV2").flatMap { format ->
+            val fromKotlin = File(directory, "kotlin-$format.pur")
+            val fromRust = File(directory, "rust-$format.pur")
+            fromKotlin.outputStream().use { output ->
+                if (format == "custom") codec.write(scene, output)
+                else codec.writePureRefCompatible(scene, output, application.cacheDir)
+            }
+            runtime.writeScene(scene, fromRust, format) { error("Unexpected Kotlin save fallback") }
+            listOf(fromKotlin, fromRust)
+        }
+        assertTrue(source.delete())
+        for (file in saved) {
+            val kotlinScene = codec.readFromFile(file)
+            retainExtractedSources(kotlinScene)
+            try {
+                val rustScene = runtime.readScene(file.absolutePath, kotlinScene)
+                assertNotSame("Rust could not read ${file.name}", kotlinScene, rustScene)
+                assertGlbScene(scene, kotlinScene, glb)
+                assertGlbScene(scene, rustScene, glb)
+            } finally {
+                codec.releaseSceneSources(kotlinScene)
+            }
+        }
+        assertNativeSucceeded()
+    }
+
+    @Test
+    fun glbKotlinRecoveryRetainsModelWhenTheBackupIsReplaced() = runBlocking(Dispatchers.IO) {
+        val glb = glbBytes()
+        val source = File(directory, "attachment.glb").apply { writeBytes(glb) }
+        val scene = glbScene(source)
+        val kotlinManager = AutoSaveManager(application, codec)
+        assertTrue(kotlinManager.autoSave(scene, null, application.contentResolver).backupSaved)
+        assertFalse(kotlinManager.autoSave(scene, null, application.contentResolver).backupSaved)
+        assertTrue(source.delete())
+        val restored = checkNotNull(kotlinManager.loadLatestValidBackup()).scene
+        assertGlbScene(scene, restored, glb)
+
+        val updated = restored.copy(images = restored.images.map { image ->
+            val model = checkNotNull(image.model3D)
+            image.copy(model3D = model.copy(view = model.view.copy(yaw = 75f)))
+        })
+        assertTrue(kotlinManager.autoSave(updated, null, application.contentResolver).backupSaved)
+        val updatedRecovery = checkNotNull(kotlinManager.loadLatestValidBackup()).scene
+        kotlinManager.writeUpdateCheckpoint(updatedRecovery)
+        val preferences = application.getSharedPreferences("pockref_autosave", Context.MODE_PRIVATE)
+        val installed = preferences.getLong("update_from_version", Long.MIN_VALUE)
+        assertTrue(installed > Long.MIN_VALUE)
+        assertTrue(preferences.edit().putLong("update_from_version", installed - 1).commit())
+        val checkpointRecovery = checkNotNull(kotlinManager.readUpdateCheckpoint())
+        kotlinManager.clearRecoveryBackups()
+        assertGlbScene(scene, restored, glb)
+        assertGlbScene(updated, updatedRecovery, glb)
+        assertGlbScene(updated, checkpointRecovery, glb)
+    }
+
+    @Test
+    fun glbAutosaveHashesDescriptorsAndVerifiesBytesWhenWriting() = runBlocking(Dispatchers.IO) {
+        val glb = glbBytes()
+        val file = File(directory, "hash-check.glb").apply { writeBytes(glb) }
+        val unhashed = glbScene(file)
+        val source = checkNotNull(unhashed.images.first().model3D).source
+        val stored = CoreSourceStore(application).importSource(source)
+        val hashed = unhashed.copy(images = unhashed.images.map { image ->
+            image.copy(model3D = checkNotNull(image.model3D).copy(source = stored))
+        })
+        val originalHash = AutoSaveHash.compute(codec, hashed)
+        assertEquals(originalHash, AutoSaveHash.compute(codec, unhashed))
+
+        val kotlinManager = AutoSaveManager(application, codec)
+        val resolver = application.contentResolver
+        assertTrue(kotlinManager.autoSave(hashed, null, resolver).backupSaved)
+        val backup = kotlinManager.listBackups().single().file
+        val originalBackup = backup.readBytes()
+
+        val missing = stored.copy(path = File(directory, "missing.glb").absolutePath)
+        val mixed = unhashed.copy(images = unhashed.images.mapIndexed { index, image ->
+            if (index == 0) image.copy(model3D = checkNotNull(image.model3D).copy(source = missing))
+            else image
+        })
+        assertEquals(originalHash, AutoSaveHash.compute(codec, mixed))
+        assertFalse(kotlinManager.autoSave(mixed, null, resolver).backupSaved)
+
+        glb[glb.lastIndex] = 1
+        file.writeBytes(glb)
+        assertNotEquals(originalHash, AutoSaveHash.compute(codec, unhashed))
+
+        val corrupt = stored.copy(path = file.absolutePath)
+        val changedView = hashed.copy(images = hashed.images.mapIndexed { index, image ->
+            val model = checkNotNull(image.model3D)
+            val view = if (index == 1) model.view.copy(yaw = 75f) else model.view
+            image.copy(model3D = model.copy(source = corrupt, view = view))
+        })
+        assertNotEquals(originalHash, AutoSaveHash.compute(codec, changedView))
+        assertFalse(kotlinManager.autoSave(changedView, null, resolver).backupSaved)
+        assertArrayEquals(originalBackup, backup.readBytes())
+    }
+
+    private fun glbScene(source: File): PockRefScene {
+        val base = scene()
+        val model = Model3D(CoreSourceRef(source.absolutePath, length = source.length().toULong()))
+        val first = base.images.single().copy(model3D = model)
+        val second = first.copy(
+            id = "second-model",
+            name = "second-view",
+            zIndex = 1,
+            model3D = model.copy(view = Model3DView(yaw = -90f, whiteModel = true)),
+        )
+        return base.copy(images = listOf(first, second))
+    }
+
+    private fun glbBytes(): ByteArray {
+        val jsonText = """{"asset":{"version":"2.0"},"buffers":[{"byteLength":300000}]}"""
+        val json = jsonText.padEnd((jsonText.length + 3) and -4).encodeToByteArray()
+        val binaryLength = 300_000
+        val fileLength = 28 + json.size + binaryLength
+        return ByteBuffer.allocate(fileLength).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(0x46546c67).putInt(2).putInt(fileLength)
+            .putInt(json.size).putInt(0x4e4f534a).put(json)
+            .putInt(binaryLength).putInt(0x004e4942)
+            .array()
+    }
+
+    private fun assertGlbScene(expected: PockRefScene, actual: PockRefScene, glb: ByteArray) {
+        val models = actual.images.map { checkNotNull(it.model3D) }
+        assertEquals(expected.images.map { it.model3D?.view }, models.map { it.view })
+        assertEquals(models[0].source, models[1].source)
+        assertArrayEquals(glb, CoreSourceStore(application).read(models[0].source))
+        assertArrayEquals(resolveBytes(expected.images[0]), resolveBytes(actual.images[0]))
     }
 
     private fun scene(): PockRefScene {

@@ -22,7 +22,7 @@ internal data class CanvasChromePolicy(
             val markupInactive = !state.markupModeActive
 
             return CanvasChromePolicy(
-                showToolbars = !minimalMode,
+                showToolbars = !minimalMode && state.model3DEdit == null,
                 showTopToolbar = canvasOpen && practiceInactive && markupInactive &&
                     (!lockEngaged || state.blankCanvasOpen),
                 showGlobalLock = practiceInactive && markupInactive &&

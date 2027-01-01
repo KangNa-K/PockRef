@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import com.pockref.app.core.CoreSourceRef
 import com.pockref.app.model.CanvasMarkupStroke
 import com.pockref.app.model.CanvasMarkupText
 import com.pockref.app.model.ColorAdjust
@@ -16,6 +17,7 @@ import com.pockref.app.model.PockRefScene
 import com.pockref.app.model.SceneGroup
 import com.pockref.app.model.SceneImage
 import com.pockref.app.model.Size2D
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -33,12 +35,45 @@ import kotlin.math.hypot
 
 class PurSceneCodec {
     fun write(scene: PockRefScene, output: OutputStream) {
+        val images = scene.images.sortedBy { it.zIndex }
+        val models = PurModelResources.prepare(images) { _, image -> image.id }
+        writeCustomScene(scene, images, models.metadata, output)
+        if (models.sources.isNotEmpty()) {
+            output.write(MODEL_RESOURCES_MAGIC)
+            output.writeIntLe(models.sources.size)
+            models.sources.forEach { (resource, source) ->
+                output.writeStringUtf8(resource.hash)
+                output.writeIntLe(resource.length.toInt())
+                PurModelResources.verify(source, resource) { bytes, count -> output.write(bytes, 0, count) }
+            }
+        }
+    }
+
+    /** Encodes scene content for change detection using GLB descriptors in place of payloads. */
+    internal fun writeForAutoSaveHash(scene: PockRefScene, output: OutputStream) {
+        val images = scene.images.sortedBy { it.zIndex }
+        val models = PurModelResources.prepare(images, reuseKnownHashesForChangeDetection = true) { _, image -> image.id }
+        writeCustomScene(scene, images, models.metadata, output)
+    }
+
+    private fun writeCustomScene(
+        scene: PockRefScene,
+        images: List<SceneImage>,
+        modelMetadata: JSONObject,
+        output: OutputStream,
+    ) {
+        val hasModels = modelMetadata.length() > 0
+        if (hasModels) {
+            require(images.size <= 100_000 && images.map { it.id }.toSet().size == images.size) {
+                "GLB 画板素材数量或 ID 无效"
+            }
+        }
         output.write(MAGIC)
-        output.writeIntLe(CUSTOM_SCENE_VERSION)
+        output.writeIntLe(if (hasModels) CUSTOM_MODEL_SCENE_VERSION else CUSTOM_SCENE_VERSION)
         output.writeStringUtf8(scene.name)
         output.writeLongLe(scene.backgroundColor.value.toLong())
-        output.writeIntLe(scene.images.size)
-        scene.images.sortedBy { it.zIndex }.forEach { image ->
+        output.writeIntLe(images.size)
+        images.forEach { image ->
             val imgBytes = resolveImageBytes(image)
             output.writeStringUtf8(image.id)
             output.writeStringUtf8(image.name)
@@ -84,7 +119,10 @@ class PurSceneCodec {
             scene.markupLayers,
             scene.activeMarkupLayerId,
             scene.watermark,
-        ).toString())
+        ).apply {
+            remove(PurModelResources.METADATA_KEY)
+            if (hasModels) put(PurModelResources.METADATA_KEY, modelMetadata)
+        }.toString())
     }
 
     /** Write the native PureRef 2.x container, including native group membership. */
@@ -204,7 +242,7 @@ class PurSceneCodec {
             val copiedBytes = tempFile.outputStream().use { out -> input.copyTo(out, 65536) }
             require(copiedBytes > 0L) { "Input stream produced 0 bytes" }
             val scene = readFromFile(tempFile)
-            retained = scene.images.any { it.sourcePath == tempFile.absolutePath }
+            retained = tempFile.absolutePath in sceneSourcePaths(scene)
             if (retained) retainedSceneSources.add(tempFile)
             return scene
         } finally {
@@ -298,6 +336,7 @@ class PurSceneCodec {
         val parserSource = purFileParser.lazySourceFile
         val source = if (parserSource != null && scene.images.any {
                 it.sourcePath == parserSource.absolutePath ||
+                    it.model3D?.source?.path == parserSource.absolutePath ||
                     (it.sourcePath == null && it.imageBytes.isEmpty() &&
                         it.imageByteOffset >= 0 && it.imageByteLength > 0)
             }
@@ -326,7 +365,12 @@ class PurSceneCodec {
                 }
                 // Validate before publishing any references to the retained blob.
                 if (referenced.sourcePath != null) ImageSourceReader.open(referenced)?.close()
-                referenced
+                val model = referenced.model3D
+                if (model != null && model.source.path == parserSource?.absolutePath) {
+                    referenced.copy(model3D = model.copy(source = model.source.copy(path = source.absolutePath)))
+                } else {
+                    referenced
+                }
             })
             if (source != parserSource && source != originalFile) retainedSceneSources.add(source)
             return boundScene
@@ -827,6 +871,7 @@ class PurSceneCodec {
 
     private fun readCustomSceneFromFile(raf: RandomAccessFile, fileLen: Long, source: File): PockRefScene {
         val version = raf.readIntLe()
+        require(version in 1..CUSTOM_MODEL_SCENE_VERSION) { "Unsupported custom scene version: $version" }
         val name = raf.readStringUtf8()
         val backgroundColor = Color(raf.readLongLe().toULong())
         val imageCount = raf.readIntLe()
@@ -903,13 +948,29 @@ class PurSceneCodec {
             emptyList()
         }
         val sharedMetadata = if (version >= 7) raf.readStringUtf8() else null
-        val shared = sharedMetadata?.let { SharedMarkupCodec.decode(org.json.JSONObject(it)) }
+        val metadata = sharedMetadata?.let(::JSONObject)
+        val shared = metadata?.let(SharedMarkupCodec::decode)
+        val restoredImages = if (version == CUSTOM_MODEL_SCENE_VERSION) {
+            val associations = requireNotNull(PurModelResources.metadata(metadata)) { "GLB 关联数据缺失" }
+            val resources = readCustomModelResources(raf, source, fileLen, imageCount)
+            val used = hashSetOf<PurModelResources.Resource>()
+            PurModelResources.attach(images, associations) { resource ->
+                used.add(resource)
+                requireNotNull(resources[resource]) { "GLB 资源缺失" }
+            }.also { restored ->
+                require(used.size == resources.size && associations.length() == restored.count { it.model3D != null }) {
+                    "GLB 关联数据无效"
+                }
+            }
+        } else {
+            images
+        }
         return PockRefScene(
             version = version,
             name = name,
             backgroundColor = backgroundColor,
             backgroundColorIsPersisted = true,
-            images = images,
+            images = restoredImages,
             groups = groups,
             markupStrokes = shared?.strokes ?: markupStrokes,
             markupTexts = shared?.texts ?: markupTexts,
@@ -921,6 +982,30 @@ class PurSceneCodec {
             defaultSpacing = defaultSpacing,
             defaultAlignment = defaultAlignment,
         )
+    }
+
+    private fun readCustomModelResources(
+        raf: RandomAccessFile,
+        file: File,
+        fileLength: Long,
+        imageCount: Int,
+    ): Map<PurModelResources.Resource, CoreSourceRef> {
+        val marker = ByteArray(MODEL_RESOURCES_MAGIC.size)
+        raf.readFully(marker)
+        require(marker.contentEquals(MODEL_RESOURCES_MAGIC)) { "GLB 资源块缺失" }
+        val count = raf.readIntLe()
+        require(count in 1..minOf(imageCount, 100_000)) { "GLB 资源数量无效" }
+        val resources = buildMap {
+            repeat(count) {
+                val resource = PurModelResources.resource(raf.readStringUtf8(), raf.readIntLe().toLong())
+                val offset = raf.filePointer
+                raf.skipFully(resource.length, fileLength)
+                require(resource !in this) { "GLB 资源重复" }
+                put(resource, PurModelResources.verifiedSource(file, offset, resource))
+            }
+        }
+        require(raf.filePointer == fileLength) { "GLB 资源块长度无效" }
+        return resources
     }
 
     private fun readSceneSettingsTail(data: DataInputStream): Pair<Size2D, ImageAlignment> {
@@ -1717,6 +1802,8 @@ class PurSceneCodec {
     companion object {
         private const val TAG = "PurSceneCodec"
         private const val CUSTOM_SCENE_VERSION = 7
+        private const val CUSTOM_MODEL_SCENE_VERSION = 8
+        private val MODEL_RESOURCES_MAGIC = byteArrayOf(0x47, 0x4c, 0x42, 0x31) // GLB1
         private const val HEADER_MIN_SIZE = 0x6C
         private const val EMBEDDED_IMAGE_FALLBACK_MAX_BYTES = 64L * 1024L * 1024L
         // Scene-level metadata payload size (spacingX + spacingY + alignment).
@@ -1763,11 +1850,17 @@ class PurSceneCodec {
         boundSourceFile = null
     }
 
-    /** Releases codec-owned backing files after callers have copied their image sources elsewhere. */
+    private fun sceneSourcePaths(scene: PockRefScene): Set<String> = buildSet {
+        scene.images.forEach { image ->
+            image.sourcePath?.let(::add)
+            image.model3D?.source?.path?.let(::add)
+        }
+    }
+
+    /** Releases codec-owned backing files after callers have copied their scene sources elsewhere. */
     @Synchronized
     fun releaseSceneSources(scene: PockRefScene, retainedScene: PockRefScene? = null) {
-        val referencedPaths = scene.images.mapNotNullTo(hashSetOf()) { it.sourcePath }
-        retainedScene?.images?.forEach { image -> image.sourcePath?.let(referencedPaths::remove) }
+        val referencedPaths = sceneSourcePaths(scene) - retainedScene?.let(::sceneSourcePaths).orEmpty()
         val released = retainedSceneSources.filter { it.absolutePath in referencedPaths }
         if (boundSourceFile?.let(released::contains) == true) release()
         released.forEach { source ->

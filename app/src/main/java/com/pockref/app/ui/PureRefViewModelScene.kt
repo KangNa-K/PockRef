@@ -20,6 +20,15 @@ import com.pockref.app.data.ImageTilePlanner
 import com.pockref.app.data.ImageTileRequest
 import com.pockref.app.data.decodeOriginalImage
 import com.pockref.app.data.sceneImageFromOriginalImport
+import com.pockref.app.core.CoreSourceRef
+import com.pockref.app.model.GLB_MIME_TYPE
+import com.pockref.app.model.Model3D
+import com.pockref.app.model.Model3DEditSession
+import com.pockref.app.model.Model3DView
+import com.pockref.app.model.isGlbDocument
+import com.pockref.app.model.isImageLocked
+import com.pockref.app.model.model3DEditId
+import com.pockref.app.model3d.Model3DRenderer
 import com.pockref.app.model.CanvasMarkupStroke
 import com.pockref.app.model.CanvasMarkupText
 import com.pockref.app.model.CropAspect
@@ -41,6 +50,9 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -252,34 +264,52 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
     )
 
     fun dropImages(uris: List<Uri>, dragPermission: android.view.DragAndDropPermissions? = null, positionInWindow: Offset? = null) {
-        if (uris.isEmpty()) return
+        if (uris.isEmpty() || mainVm._uiState.value.model3DEditId != null) {
+            dragPermission?.release()
+            return
+        }
         val dropState = mainVm._uiState.value
         val operationToken = mainVm.beginSceneOperation()
         mainVm.viewModelScope.launch {
             mainVm.setBusy(true)
+            var modelFailure: Throwable? = null
             val imported = try {
                 withContext(Dispatchers.IO) {
                     val filtered = uris.filter { uri ->
                         val mime = mainVm.contentResolver.getType(uri) ?: ""
-                        val name = mainVm.queryDisplayName(uri) ?: ""
+                        val name = mainVm.queryDisplayNameSync(uri) ?: uri.lastPathSegment.orEmpty()
                         val ext = name.substringAfterLast('.', "").lowercase()
-                        mime in supportedImageMimes || ext in supportedExtensions
+                        isGlbDocument(name, mime) || mime in supportedImageMimes || ext in supportedExtensions
                     }
                     if (filtered.isEmpty()) return@withContext emptyList<SceneImage>()
 
                     val existingImages = mainVm._uiState.value.images
                     val existingCount = existingImages.size
                     filtered.mapIndexedNotNull { index, uri ->
+                        val displayName = mainVm.queryDisplayNameSync(uri) ?: uri.lastPathSegment
+                        val originalMime = mainVm.contentResolver.getType(uri) ?: "application/octet-stream"
+                        if (isGlbDocument(displayName, originalMime)) {
+                            return@mapIndexedNotNull try {
+                                importModel(uri, displayName, existingCount + index)
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (error: Exception) {
+                                modelFailure = error
+                                null
+                            } catch (error: LinkageError) {
+                                modelFailure = IOException("设备无法加载 3D 渲染组件", error)
+                                null
+                            }
+                        }
                         val rawBytes = mainVm.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                             ?: return@mapIndexedNotNull null
-                        val originalMime = mainVm.contentResolver.getType(uri) ?: "application/octet-stream"
                         val importedImage = decodeOriginalImage(rawBytes, originalMime)
                             ?: return@mapIndexedNotNull null
                         val columnWidth = importedImage.width.toFloat().coerceAtMost(720f)
                         val totalIndex = existingCount + index
 
                         sceneImageFromOriginalImport(
-                            name = mainVm.queryDisplayName(uri) ?: "image_${totalIndex + 1}",
+                            name = displayName ?: "image_${totalIndex + 1}",
                             imported = importedImage,
                             center = Offset.Zero,
                             zIndex = totalIndex,
@@ -303,8 +333,9 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
 
             if (!mainVm.isSceneOperationActive(operationToken)) return@launch
 
+            modelFailure?.let { mainVm.reportError("导入 3D 模型失败：${it.message.orEmpty()}", it) }
             if (imported.isEmpty()) {
-                mainVm.reportError("没有可导入的图片文件")
+                if (modelFailure == null) mainVm.reportError("没有可导入的图片或 3D 模型")
                 mainVm.setBusy(false)
                 return@launch
             }
@@ -379,11 +410,12 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         return sampleSize.coerceAtMost(16)
     }
 
-    fun importImages(uris: List<Uri>) {
-        if (uris.isEmpty()) return
+    fun importImages(uris: List<Uri>, modelsOnly: Boolean = false) {
+        if (uris.isEmpty() || mainVm._uiState.value.model3DEditId != null) return
         val operationToken = mainVm.beginSceneOperation()
         mainVm.viewModelScope.launch {
             mainVm.setBusy(true)
+            var modelFailure: Exception? = null
             val (imported, failedCount) = try {
                 withContext(Dispatchers.IO) {
                     val existingImages = mainVm._uiState.value.images
@@ -392,13 +424,31 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                     val placementOrigin = computePlacementOrigin(existingImages, imageSpacing)
                     var failures = 0
                     val images = uris.mapIndexedNotNull { index, uri ->
+                        val displayName = mainVm.queryDisplayNameSync(uri)
+                        val originalMime = mainVm.contentResolver.getType(uri) ?: "application/octet-stream"
+                        if (modelsOnly || isGlbDocument(displayName ?: uri.lastPathSegment, originalMime)) {
+                            return@mapIndexedNotNull try {
+                                importModel(uri, displayName, existingCount + index).let { image ->
+                                    image.copy(center = placementOrigin, initialCenter = placementOrigin)
+                                }
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (error: Exception) {
+                                modelFailure = error
+                                failures++
+                                null
+                            } catch (error: LinkageError) {
+                                modelFailure = IOException("设备无法加载 3D 渲染组件", error)
+                                failures++
+                                null
+                            }
+                        }
                         val rawBytes = mainVm.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                         if (rawBytes == null) {
                             failures++
                             Log.w("PockRefImport", "Cannot read image uri=$uri")
                             return@mapIndexedNotNull null
                         }
-                        val originalMime = mainVm.contentResolver.getType(uri) ?: "application/octet-stream"
                         val result = decodeOriginalImage(rawBytes, originalMime)
                         if (result == null) {
                             failures++
@@ -422,7 +472,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                         val centerX = placementOrigin.x + col * (baseWidth + imageSpacing) + baseWidth / 2f
                         val centerY = placementOrigin.y + row * (baseHeight + imageSpacing) + baseHeight / 2f
                         val importedImage = sceneImageFromOriginalImport(
-                            name = mainVm.queryDisplayName(uri) ?: "image_${existingCount + index + 1}",
+                            name = displayName ?: "image_${existingCount + index + 1}",
                             imported = result,
                             center = Offset(centerX, centerY),
                             zIndex = existingCount + index,
@@ -455,12 +505,13 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                 return@launch
             }
             if (!mainVm.isSceneOperationActive(operationToken)) return@launch
+            modelFailure?.let { mainVm.reportError("导入 3D 模型失败：${it.message.orEmpty()}", it) }
             if (imported.isEmpty()) {
-                mainVm.reportError("没有可导入的图片，设备不支持其图片编码")
+                if (modelFailure == null) mainVm.reportError("没有可导入的图片，设备不支持其图片编码")
                 mainVm.setBusy(false)
                 return@launch
             }
-            if (failedCount > 0) {
+            if (failedCount > 0 && modelFailure == null) {
                 mainVm.reportError("已导入 ${imported.size} 张，另有 $failedCount 张因编码不受支持而跳过")
             }
             mainVm.recordUndoState()
@@ -487,6 +538,99 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
             }
             mainVm.batchController.fitToScreen()
             mainVm.setBusy(false)
+        }
+    }
+
+    private suspend fun importModel(uri: Uri, displayName: String?, zIndex: Int): SceneImage {
+        val cache = mainVm.getApplication<Application>().cacheDir
+        val staging = File.createTempFile("model-import-", ".glb", cache)
+        try {
+            val input = mainVm.contentResolver.openInputStream(uri) ?: error("无法读取 GLB 文件")
+            val length = input.use { source ->
+                staging.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var written = 0L
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = source.read(buffer)
+                        if (count == -1) break
+                        written += count
+                        require(written <= 64L * 1024 * 1024) { "GLB 文件超过 64 MiB" }
+                        output.write(buffer, 0, count)
+                    }
+                    written
+                }
+            }
+            val source = CoreSourceRef(staging.absolutePath, length = length.toULong())
+            val view = Model3DView()
+            val preview = Model3DRenderer(source).use { renderer ->
+                renderer.initialize()
+                renderer.snapshot(view, 1024)
+            }
+            val name = displayName?.takeIf(String::isNotBlank)
+                ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { isGlbDocument(it, null) }
+                ?: "模型 ${zIndex + 1}.glb"
+            return mainVm.coreCoordinator.runtime.compactImage(
+                SceneImage(
+                    name = name, mimeType = "image/png", imageBytes = preview,
+                    intrinsicWidth = 1024, intrinsicHeight = 1024,
+                    center = Offset.Zero, displaySize = Size2D(480f, 480f), zIndex = zIndex,
+                    model3D = Model3D(source, view),
+                ),
+            )
+        } finally {
+            staging.delete()
+        }
+    }
+
+    internal fun beginModel3DEdit(imageId: String, floatingWindow: Boolean) {
+        mainVm._uiState.update { state ->
+            val model = state.images.firstOrNull { it.id == imageId }?.model3D ?: return@update state
+            val eligible = !state.isBusy && !state.isSaving && !state.markupModeActive &&
+                state.cropImageId == null && state.practiceState == null &&
+                state.model3DEditId == null && !state.isImageLocked(imageId) &&
+                state.selectedImageIds.singleOrNull() == imageId && state.selectedGroupIds.isEmpty()
+            if (!eligible) state else state.copy(
+                model3DEdit = Model3DEditSession(imageId, floatingWindow, model.view),
+                colorSample = null,
+            )
+        }
+    }
+
+    internal fun commitModel3DEdit(action: PockRefAction.CommitModel3DEdit) {
+        val state = mainVm._uiState.value
+        val original = state.images.firstOrNull { it.id == action.imageId } ?: return
+        if (state.model3DEditId != action.imageId || original.model3D != action.original || state.isBusy) return
+        mainVm.viewModelScope.launch {
+            mainVm.setBusy(true)
+            try {
+                val rendered = withContext(Dispatchers.IO) {
+                    mainVm.coreCoordinator.runtime.compactImage(
+                        original.copy(
+                            imageBytes = action.preview, imageByteOffset = -1, imageByteLength = 0,
+                            sourcePath = null, sourceOffset = 0, sourceLength = 0, sourceHash = null,
+                            intrinsicWidth = 2048, intrinsicHeight = 2048,
+                            model3D = action.original.copy(view = action.view),
+                        ),
+                    )
+                }
+                val current = mainVm._uiState.value
+                if (current.model3DEditId != action.imageId || current.isImageLocked(action.imageId) ||
+                    current.images.none { it === original }) return@launch
+                mainVm.recordUndoState()
+                mainVm._uiState.update {
+                    it.copy(images = it.images.map { image -> if (image.id == rendered.id) rendered else image },
+                        model3DEdit = null).syncHistoryFlags(mainVm.undoStackSize, mainVm.redoStackSize)
+                }
+                mainVm.notifyContentChanged()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                mainVm.reportError("保存 3D 视角失败：${error.message.orEmpty()}", error)
+                mainVm._uiState.update { it.copy(model3DEdit = null) }
+            } finally {
+                mainVm.setBusy(false)
+            }
         }
     }
 
@@ -571,6 +715,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
     fun loadScene(uri: Uri, dropRecentOnFailure: Boolean = false) {
         val state = mainVm._uiState.value
         if (state.isSaving || state.showBatchOptimizeConfirm || state.batchOptimizeState.isRunning) return
+        if (state.model3DEdit != null) mainVm._uiState.update { it.copy(model3DEdit = null) }
         val operationToken = mainVm.beginSceneOperation()
         mainVm.viewModelScope.launch {
             mainVm.setBusy(true)
@@ -814,6 +959,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         val config = ImageOptimizer.saveOptimizeConfig()
 
         val lazyTasks = scene.images.mapNotNull { image ->
+            if (image.model3D != null) return@mapNotNull null
             val estimatedSize = com.pockref.app.data.ImageSourceReader.length(image)
                 .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
             if (estimatedSize < config.minCompressThreshold) return@mapNotNull null
@@ -1379,7 +1525,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         // guard the crop overlay would render and commit a
         // pixel-level change despite the user's lock intent.
         val selectedImage = state.images.firstOrNull { it.id == selectedId }
-        if (selectedImage?.locked == true) return
+        if (selectedImage?.locked == true || selectedImage?.model3D != null) return
         // Restore the image's existing crop rect (if any)
         // so the user can adjust a previous crop. If no
         // crop exists, start with the full-image default.
@@ -1565,9 +1711,32 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
     }
 
     private fun originalExportMime(image: SceneImage): String {
+        if (image.model3D != null) return GLB_MIME_TYPE
         return image.mimeType
             .takeIf { it.startsWith("image/", ignoreCase = true) }
             ?: "application/octet-stream"
+    }
+
+    private suspend fun writeOriginal(image: SceneImage, output: java.io.OutputStream) {
+        val source = image.model3D?.source
+        if (source == null) {
+            val bytes = mainVm.resolveRawImageBytes(image)
+            check(bytes.isNotEmpty()) { "无法读取原始图片数据" }
+            output.write(bytes)
+            return
+        }
+        java.io.RandomAccessFile(source.path, "r").use { input ->
+            input.seek(source.offset.toLong())
+            var remaining = source.length.toLong()
+            val buffer = ByteArray(64 * 1024)
+            while (remaining > 0) {
+                currentCoroutineContext().ensureActive()
+                val count = minOf(remaining, buffer.size.toLong()).toInt()
+                input.readFully(buffer, 0, count)
+                output.write(buffer, 0, count)
+                remaining -= count
+            }
+        }
     }
 
     private fun originalExportFileName(image: SceneImage): String {
@@ -1579,6 +1748,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         val dot = name.lastIndexOf('.')
         val mime = originalExportMime(image).lowercase()
         val preferredExtension = when (mime) {
+            GLB_MIME_TYPE -> "glb"
             "image/jpeg", "image/jpg" -> "jpg"
             "image/png" -> "png"
             "image/webp" -> "webp"
@@ -1592,6 +1762,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
         if (dot > 0 && dot < name.lastIndex) {
             val currentExtension = name.substring(dot + 1).lowercase()
             val compatible = when {
+                mime == GLB_MIME_TYPE -> currentExtension == "glb"
                 !mime.startsWith("image/") -> true
                 preferredExtension == "img" -> true
                 mime == "image/jpeg" || mime == "image/jpg" ->
@@ -1661,8 +1832,6 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                     for (image in targets) {
                         var documentUri: Uri? = null
                         try {
-                            val bytes = mainVm.resolveRawImageBytes(image)
-                            if (bytes.isEmpty()) error("无法读取原始图片数据")
                             documentUri = DocumentsContract.createDocument(
                                 resolver,
                                 parentUri,
@@ -1670,7 +1839,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
                                 originalExportFileName(image),
                             ) ?: error("无法创建目标文件")
                             resolver.openOutputStream(documentUri)?.use { stream ->
-                                stream.write(bytes)
+                                writeOriginal(image, stream)
                             } ?: error("无法打开目标文件")
                             successCount++
                         } catch (error: Throwable) {
@@ -2141,6 +2310,7 @@ class PockRefViewModelScene(private val mainVm: PockRefViewModel) {
 
     private fun requestSceneTransition(sceneToOpen: SceneToOpen? = null) {
         if (mainVm._uiState.value.isSaving) return
+        mainVm._uiState.update { if (it.model3DEdit == null) it else it.copy(model3DEdit = null) }
         sceneToOpenAfterConfirmation = sceneToOpen
         if (mainVm.hasUnsavedChanges) {
             mainVm._uiState.update { it.copy(showUnsavedChangesDialog = true) }

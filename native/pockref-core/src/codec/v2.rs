@@ -11,7 +11,7 @@ use tempfile::NamedTempFile;
 use super::binary::{copy_region, Reader, Writer, MAX_METADATA};
 use super::qt::{self, Transform};
 use super::scene::*;
-use super::{custom, markup, unsupported, Result, Sources};
+use super::{custom, markup, models, unsupported, Result, Sources};
 
 const SQLITE_MAGIC: &[u8] = b"SQLite format 3\0";
 const THUMBNAIL: &[u8] = include_bytes!("../../fixtures/pur-thumbnail.jpg");
@@ -254,6 +254,13 @@ pub(super) fn read(_path: &Path, mut r: Reader<File>, sources: &mut Sources) -> 
     drop(rows);
     drop(statement);
     scene["images"] = json!(images);
+    models::read_v2(
+        &db,
+        source_file.as_file_mut(),
+        &source_path,
+        &mut scene,
+        &metadata,
+    )?;
     scene["groups"] = read_groups(&db, &items, &metadata, &represented, &native_ids)?;
     if table_exists(&db, "items_groups")? {
         let mut statement = db.prepare("SELECT id FROM items_groups")?;
@@ -1020,7 +1027,10 @@ fn insert_scene(db: &Connection, scene: &Value, images: &[&Value], thumbnail: &[
             params![qt::sql(qt::drawing(stroke)?), id],
         )?;
     }
+    let models = models::Prepared::new(images, |index, _| format!("pur-v2-image-{}", index + 1))?;
+    models.write_v2(db)?;
     let mut metadata = markup::metadata(scene)?;
+    models.write_metadata(&mut metadata);
     metadata["version"] = json!(2);
     metadata["displayName"] = json!(text(scene, "name", ""));
     if metadata["canvasSize"].is_null() {

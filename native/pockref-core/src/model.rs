@@ -212,6 +212,43 @@ pub fn validate_source(value: &Value) -> Result<(), CoreError> {
     Ok(())
 }
 
+pub(crate) const MIN_GLB_BYTES: u64 = 24;
+pub(crate) const MAX_GLB_BYTES: u64 = 64 * 1024 * 1024;
+
+pub(crate) fn validate_model_3d(model: &Value) -> Result<(), CoreError> {
+    object(model, "model3D")?;
+    reject_inline_bytes(model)?;
+    validate_source(&model["source"])?;
+    if !matches!(
+        model["source"]["length"].as_u64(),
+        Some(MIN_GLB_BYTES..=MAX_GLB_BYTES)
+    ) {
+        return Err(invalid("invalid GLB source length"));
+    }
+    let view = &model["view"];
+    object(view, "3D view")?;
+    for (key, range) in [
+        ("yaw", -360.0..=360.0),
+        ("pitch", -90.0..=90.0),
+        ("zoom", 0.3..=5.0),
+        ("panX", -1.0..=1.0),
+        ("panY", -1.0..=1.0),
+        ("lightYaw", -180.0..=180.0),
+        ("lightPitch", -90.0..=90.0),
+        ("lightIntensity", 0.0..=3.0),
+    ] {
+        if !range.contains(&(number(&view[key], key)? as f32)) {
+            return Err(invalid(format!(
+                "3D view.{key} is outside its supported range"
+            )));
+        }
+    }
+    if !view["whiteModel"].is_boolean() {
+        return Err(invalid("3D view.whiteModel must be a boolean"));
+    }
+    Ok(())
+}
+
 pub fn validate_image(image: &Value) -> Result<(), CoreError> {
     object(image, "image")?;
     id(image)?;
@@ -274,6 +311,9 @@ pub fn validate_image(image: &Value) -> Result<(), CoreError> {
         if !matches!(level.as_u64(), Some(2 | 4 | 8 | 16)) {
             return Err(invalid("posterizeLevels must be null, 2, 4, 8 or 16"));
         }
+    }
+    if let Some(model) = image.get("model3D").filter(|value| !value.is_null()) {
+        validate_model_3d(model)?;
     }
     validate_source(&image["source"])
 }

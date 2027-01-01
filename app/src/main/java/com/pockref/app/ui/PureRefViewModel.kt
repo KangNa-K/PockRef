@@ -114,6 +114,7 @@ internal fun isMissingDocumentFailure(error: Throwable): Boolean {
 data class UiError(val message: String, val throwable: Throwable? = null)
 
 internal fun shouldOpenSceneFromImport(displayName: String?, mimeType: String?): Boolean {
+    if (com.pockref.app.model.isGlbDocument(displayName, mimeType)) return false
     if (displayName?.substringAfterLast('.', "").equals("pur", ignoreCase = true)) return true
     if (mimeType == "application/x-pockref-scene" || mimeType == "application/octet-stream") return true
     return !mimeType.orEmpty().startsWith("image/", ignoreCase = true)
@@ -147,6 +148,8 @@ internal fun PockRefAction.mutatesUnflattenedScene(): Boolean = when (this) {
     PockRefAction.ToggleLockSelected,
     PockRefAction.ToggleOriginalDisplaySelected,
     is PockRefAction.ImportImages,
+    is PockRefAction.BeginModel3DEdit,
+    is PockRefAction.CommitModel3DEdit,
     PockRefAction.ImportFromClipboard,
     is PockRefAction.ImportMixed,
     is PockRefAction.DropImages,
@@ -274,7 +277,7 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
     // (or the gesture produced no change yet)".
     internal var gestureUndoBefore: PockRefUiState? = null
     private var autoSaveJob: Job? = null
-    private var recoveryAttempted = false
+    private var recoveryJob: Job? = null
     internal var currentSceneUri: Uri? = null
     internal var isImportedPurFile: Boolean = false
     internal var lastSaveSnapshotHash: String = ""
@@ -642,9 +645,8 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun restorePreviousSessionIfAvailable() {
-        if (recoveryAttempted) return
-        recoveryAttempted = true
-        viewModelScope.launch {
+        if (recoveryJob != null) return
+        recoveryJob = viewModelScope.launch {
             val recoveringUpdate = autoSaveManager.hasUpdateRecovery()
             if (recoveringUpdate) {
                 updateCheckpointInProgress = true
@@ -678,6 +680,14 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    internal fun importExternalModel(uri: Uri) {
+        viewModelScope.launch {
+            recoveryJob?.join()
+            onAction(PockRefAction.CancelModel3DEdit)
+            onAction(PockRefAction.ImportImages(listOf(uri), modelsOnly = true))
+        }
+    }
+
     fun endRecoverySession() {
         // The independent checkpoint must survive the installer replacing this process.
         if (autoSaveManager.hasPendingUpdateCheckpoint() || updateCheckpointInProgress) return
@@ -691,6 +701,10 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
         sb.append(scene.images.size)
         scene.images.forEach { img ->
             sb.append(img.id)
+            img.model3D?.let {
+                sb.append(it.source.hash)
+                sb.append(it.view)
+            }
             sb.append(img.mimeType)
             sb.append(img.imageBytes.size)
             sb.append(img.sourceHash ?: img.sourcePath.orEmpty())
@@ -1014,7 +1028,11 @@ class PockRefViewModel(application: Application) : AndroidViewModel(application)
                 if (_uiState.value.markupModeActive) redoMarkupStep() else transformController.redo()
             }
             PockRefAction.ToggleMultiSelectMode -> selectionController.toggleMultiSelectMode()
-            is PockRefAction.ImportImages -> sceneController.importImages(action.uris)
+            is PockRefAction.ImportImages -> sceneController.importImages(action.uris, action.modelsOnly)
+            is PockRefAction.BeginModel3DEdit -> sceneController.beginModel3DEdit(action.imageId, action.floatingWindow)
+            PockRefAction.CancelModel3DEdit -> _uiState.update { it.copy(model3DEdit = null) }
+            is PockRefAction.CommitModel3DEdit -> sceneController.commitModel3DEdit(action)
+            is PockRefAction.Model3DEditError -> reportError(action.message)
             is PockRefAction.LoadScene -> sceneController.loadScene(action.uri)
             PockRefAction.OpenBlankCanvas -> openBlankCanvas()
             PockRefAction.CloseBlankCanvas -> closeBlankCanvas()

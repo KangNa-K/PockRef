@@ -184,6 +184,7 @@ pub(super) fn snapshot(scene: &Value) -> Value {
     object.remove("sourceFiles");
     object.remove("markupSourceMetadata");
     for image in value["images"].as_array_mut().into_iter().flatten() {
+        image.as_object_mut().unwrap().remove("model3D");
         if let Some(source) = image["source"].as_object_mut() {
             for key in ["path", "offset", "length"] {
                 source.remove(key);
@@ -260,6 +261,7 @@ pub(super) fn restore_snapshot(scene: &mut Value, metadata: &Value, native: bool
             let mut current_geometry = geometry_state(image);
             merge_missing(&mut current_geometry, &baseline);
             let unchanged = near_json(&baseline, &current_geometry);
+            let verified_model = image.as_object_mut().unwrap().remove("model3D");
             merge_missing(image, original);
             image["id"] = json!(original_id);
             if unchanged {
@@ -276,6 +278,11 @@ pub(super) fn restore_snapshot(scene: &mut Value, metadata: &Value, native: bool
                 image["locked"] = geometry["locked"].clone();
             }
             image["source"] = source;
+            // Only the dedicated resource reader may establish a binary model reference.
+            image.as_object_mut().unwrap().remove("model3D");
+            if let Some(model) = verified_model {
+                image["model3D"] = model;
+            }
         }
     }
     let mut original_groups = array(saved_scene, "groups").to_vec();

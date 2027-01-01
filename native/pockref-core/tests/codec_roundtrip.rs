@@ -990,3 +990,209 @@ fn benchmark_mirror_decomposition_and_native_markup_layers_preserve_world_geomet
     }
     cleanup(&loaded);
 }
+
+fn model_attachment(path: &Path, offset: usize, length: usize) -> Value {
+    json!({
+        "source": {"path": path, "offset": offset, "length": length, "hash": null},
+        "view": {"yaw": 35, "pitch": 12, "zoom": 1.75, "panX": 0.25, "panY": -0.5,
+            "lightYaw": -35, "lightPitch": 45, "lightIntensity": 2, "whiteModel": true}
+    })
+}
+
+fn model_bytes() -> Vec<u8> {
+    let json = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":300000}]}"#;
+    let json_length = json.len().next_multiple_of(4);
+    let bin_length = 300_000;
+    let length = 28 + json_length + bin_length;
+    let mut bytes = Vec::with_capacity(length);
+    bytes.extend_from_slice(b"glTF");
+    bytes.extend_from_slice(&2u32.to_le_bytes());
+    bytes.extend_from_slice(&(length as u32).to_le_bytes());
+    bytes.extend_from_slice(&(json_length as u32).to_le_bytes());
+    bytes.extend_from_slice(b"JSON");
+    bytes.extend_from_slice(json);
+    bytes.resize(20 + json_length, b' ');
+    bytes.extend_from_slice(&(bin_length as u32).to_le_bytes());
+    bytes.extend_from_slice(b"BIN\0");
+    bytes.resize(length, 0x42);
+    bytes
+}
+
+#[test]
+fn glb_roundtrip_embeds_one_resource_for_multiple_views_in_v8_and_v2() {
+    let directory = TempDir::new().unwrap();
+    let original = directory.path().join("original.glb");
+    let distinct_path = directory.path().join("copied.glb");
+    let glb = std::env::var_os("POCKREF_TEST_GLB")
+        .map(|path| fs::read(path).unwrap())
+        .unwrap_or_else(model_bytes);
+    fs::write(&distinct_path, &glb).unwrap();
+    fs::write(&original, [b"prefix", glb.as_slice(), b"suffix"].concat()).unwrap();
+    let mut board = scene();
+    board["images"][0]["model3D"] = model_attachment(&original, 6, glb.len());
+    board["images"][1]["model3D"] = model_attachment(&distinct_path, 0, glb.len());
+    board["images"][1]["model3D"]["view"]["yaw"] = json!(-90);
+    board["images"][1]["model3D"]["view"]["whiteModel"] = json!(false);
+    let v8 = directory.path().join("checkpoint.pur");
+    let v2 = directory.path().join("compatible.pur");
+    write_scene(&v8, &board, "custom").unwrap();
+    write_scene(&v2, &board, "pureRefV2").unwrap();
+    fs::remove_file(&original).unwrap();
+    fs::remove_file(&distinct_path).unwrap();
+
+    let v8_data = fs::read(&v8).unwrap();
+    assert_eq!(&v8_data[..8], b"PRFA\x08\0\0\0");
+    with_database(&v2, |db| {
+        let (distinct, total): (i64, i64) = db
+            .query_row(
+                "SELECT COUNT(DISTINCT hash), SUM(length(data)) FROM pockref_model_chunks",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((distinct, total), (1, glb.len() as i64));
+        let metadata: Vec<u8> = db
+            .query_row("SELECT json FROM pockref_metadata", [], |row| row.get(0))
+            .unwrap();
+        let metadata: Value = serde_json::from_slice(&metadata).unwrap();
+        assert!(metadata["pockrefRustScene"]["scene"]["images"][0]
+            .get("model3D")
+            .is_none());
+        assert!(metadata["pockrefModels"]["pur-v2-image-1"]["source"]
+            .get("path")
+            .is_none());
+    });
+    for path in [&v8, &v2] {
+        let restored = read_scene_in(path, directory.path()).unwrap();
+        let one = &restored["images"][0]["model3D"];
+        let two = &restored["images"][1]["model3D"];
+        assert_eq!(one["source"], two["source"]);
+        assert_eq!(raw(&one["source"]), glb);
+        assert_eq!(one["view"], board["images"][0]["model3D"]["view"]);
+        assert_eq!(two["view"], board["images"][1]["model3D"]["view"]);
+        assert!(restored["images"][2]["model3D"].is_null());
+        assert_eq!(
+            raw(&restored["images"][0]["source"]),
+            raw(&board["images"][0]["source"])
+        );
+        if path == &v8 {
+            let start = one["source"]["offset"].as_u64().unwrap() as usize - 80;
+            assert_eq!(&v8_data[start..start + 8], b"GLB1\x01\0\0\0");
+        }
+        cleanup(&restored);
+    }
+}
+
+#[test]
+fn glb_read_rejects_corrupt_embedded_bytes_and_ignores_saved_source_paths() {
+    let directory = TempDir::new().unwrap();
+    let original = directory.path().join("original.glb");
+    let glb = model_bytes();
+    fs::write(&original, &glb).unwrap();
+    let mut board = scene();
+    board["images"][0]["model3D"] = model_attachment(&original, 0, glb.len());
+    let output = directory.path().join("board.pur");
+    let extract = TempDir::new().unwrap();
+
+    write_scene(&output, &board, "custom").unwrap();
+    let mut data = fs::read(&output).unwrap();
+    *data.last_mut().unwrap() ^= 1;
+    fs::write(&output, data).unwrap();
+    assert!(read_scene_in(&output, extract.path())
+        .unwrap_err()
+        .contains("checksum"));
+
+    write_scene(&output, &board, "pureRefV2").unwrap();
+    with_database(&output, |db| {
+        let bytes: Vec<u8> = db
+            .query_row("SELECT json FROM pockref_metadata", [], |row| row.get(0))
+            .unwrap();
+        let mut metadata: Value = serde_json::from_slice(&bytes).unwrap();
+        let source = &mut metadata["pockrefModels"]["pur-v2-image-1"]["source"];
+        source["path"] = json!("/missing/source.glb");
+        source["offset"] = json!(u64::MAX);
+        metadata["pockrefRustScene"]["scene"]["images"][0]["model3D"] =
+            model_attachment(Path::new("/missing/another.glb"), 0, glb.len());
+        db.execute(
+            "UPDATE pockref_metadata SET json=?1",
+            [serde_json::to_vec(&metadata).unwrap()],
+        )
+        .unwrap();
+    });
+    let loaded = read_scene_in(&output, extract.path()).unwrap();
+    assert_eq!(raw(&loaded["images"][0]["model3D"]["source"]), glb);
+    cleanup(&loaded);
+
+    with_database(&output, |db| {
+        db.execute("DELETE FROM pockref_model_chunks WHERE chunk_index=1", [])
+            .unwrap();
+    });
+    assert!(read_scene_in(&output, extract.path())
+        .unwrap_err()
+        .contains("incomplete GLB"));
+    assert_eq!(fs::read_dir(extract.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn glb_v2_requires_previews_for_live_items_and_accepts_desktop_deletion() {
+    let directory = TempDir::new().unwrap();
+    let extract = TempDir::new().unwrap();
+    let original = directory.path().join("original.glb");
+    let glb = model_bytes();
+    fs::write(&original, &glb).unwrap();
+    let mut board = scene();
+    board["groups"] = json!([]);
+    board["images"][0]["model3D"] = model_attachment(&original, 0, glb.len());
+    board["images"][1]["model3D"] = model_attachment(&original, 0, glb.len());
+    board["images"][1]["model3D"]["view"]["yaw"] = json!(-90);
+    let output = directory.path().join("board.pur");
+
+    for (sql, error) in [
+        (
+            "UPDATE images SET data = X'' WHERE id = 1",
+            "empty native image data",
+        ),
+        (
+            "UPDATE images SET data = NULL WHERE id = 1",
+            "external or missing native image data",
+        ),
+        (
+            "DELETE FROM images WHERE id = 1; DELETE FROM items WHERE id = 1",
+            "missing preview for GLB item 1",
+        ),
+    ] {
+        write_scene(&output, &board, "pureRefV2").unwrap();
+        with_database(&output, |db| db.execute_batch(sql).unwrap());
+        assert!(read_scene_in(&output, extract.path())
+            .unwrap_err()
+            .contains(error));
+        assert_eq!(fs::read_dir(extract.path()).unwrap().count(), 0);
+    }
+
+    with_database(&output, |db| {
+        db.execute("DELETE FROM items_images WHERE id = 1", [])
+            .unwrap();
+    });
+    let restored = read_scene_in(&output, extract.path()).unwrap();
+    let images = restored["images"].as_array().unwrap();
+    assert_eq!(images.len(), 3);
+    assert_eq!(images[0]["id"], board["images"][1]["id"]);
+    let model = &images[0]["model3D"];
+    assert_eq!(raw(&model["source"]), glb);
+    assert_eq!(model["view"], board["images"][1]["model3D"]["view"]);
+    cleanup(&restored);
+}
+
+#[test]
+fn v7_snapshot_cannot_create_a_model_attachment() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("legacy-android.pur");
+    write_scene(&path, &scene(), "custom").unwrap();
+    assert_eq!(&fs::read(&path).unwrap()[..8], b"PRFA\x07\0\0\0");
+    rewrite_custom_metadata(&path, |metadata| {
+        metadata["pockrefRustScene"]["scene"]["images"][0]["model3D"] =
+            model_attachment(Path::new("/untrusted/external-model.glb"), 0, 24);
+    });
+    let recovered = read_scene(&path).unwrap();
+    assert!(recovered["images"][0]["model3D"].is_null());
+}

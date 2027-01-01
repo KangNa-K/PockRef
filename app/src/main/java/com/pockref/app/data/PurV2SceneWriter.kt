@@ -221,6 +221,8 @@ internal class PurV2SceneWriter(
             })
         }
 
+        val models = PurModelResources.prepare(images) { index, _ -> "pur-v2-image-${index + 1}" }
+        insertModelResources(db, models)
         val textItemIds = insertMarkupTexts(db, scene, groupRows.size, markupLayerItemIds)
         val drawingItemIds = insertMarkupDrawings(
             db = db,
@@ -228,7 +230,26 @@ internal class PurV2SceneWriter(
             firstId = images.size + groupRows.size + markupLayerRows.size + scene.markupTexts.size + 1L,
             markupLayerItemIds = markupLayerItemIds,
         )
-        insertPockRefMetadata(db, scene, images, groupRows, imageItemIds, textItemIds, drawingItemIds)
+        insertPockRefMetadata(db, scene, images, groupRows, imageItemIds, textItemIds, drawingItemIds, models.metadata)
+    }
+
+    private fun insertModelResources(db: SQLiteDatabase, models: PurModelResources.Prepared) {
+        if (models.sources.isEmpty()) return
+        db.execSQL(
+            "CREATE TABLE pockref_model_chunks (hash TEXT NOT NULL, chunk_index INTEGER NOT NULL, " +
+                "data BLOB NOT NULL, PRIMARY KEY(hash, chunk_index)) WITHOUT ROWID",
+        )
+        db.compileStatement("INSERT INTO pockref_model_chunks VALUES (?, ?, ?)").use { statement ->
+            models.sources.forEach { (resource, source) ->
+                var index = 0L
+                statement.bindString(1, resource.hash)
+                PurModelResources.verify(source, resource) { bytes, count ->
+                    statement.bindLong(2, index++)
+                    statement.bindBlob(3, if (count == bytes.size) bytes else bytes.copyOf(count))
+                    statement.executeInsert()
+                }
+            }
+        }
     }
 
     private fun insertItem(
@@ -329,6 +350,7 @@ internal class PurV2SceneWriter(
         imageIds: Map<String, Long>,
         textItemIds: List<Long>,
         drawingItemIds: List<Long>,
+        models: JSONObject,
     ) {
         val imageMetadata = JSONObject()
         images.forEach { image ->
@@ -394,6 +416,8 @@ internal class PurV2SceneWriter(
             put("annotationsVisible", true)
             put("markupsHidden", false)
             put("images", imageMetadata)
+            remove(PurModelResources.METADATA_KEY)
+            if (models.length() > 0) put(PurModelResources.METADATA_KEY, models)
             put("groups", groupMetadata)
             put("sharedMarkupNativeItemIDs", org.json.JSONArray().apply {
                 textItemIds.forEach { put(it) }

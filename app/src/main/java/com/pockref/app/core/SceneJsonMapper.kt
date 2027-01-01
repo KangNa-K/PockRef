@@ -14,6 +14,7 @@ import com.pockref.app.model.MarkupLayer
 import com.pockref.app.model.PockRefScene
 import com.pockref.app.model.SceneGroup
 import com.pockref.app.model.SceneImage
+import com.pockref.app.model.Model3DJson
 import com.pockref.app.model.Size2D
 import com.pockref.app.model.WatermarkMode
 import com.pockref.core.NativePatch
@@ -75,6 +76,7 @@ class SceneJsonMapper(
                 JSONObject().put("left", it.left).put("top", it.top).put("right", it.right).put("bottom", it.bottom)
             } ?: JSONObject.NULL)
             .put("source", sourceObject(source))
+            .put("model3D", image.model3D?.let(Model3DJson::encode) ?: JSONObject.NULL)
         return CoreJson.merge(retainedById("images", image.id), known)
     }
 
@@ -321,6 +323,7 @@ class SceneJsonMapper(
             locked = json.optBoolean("locked"), showsOriginalResolution = json.optBoolean("showsOriginalResolution"),
             cropRect = json.optJSONObject("cropRect")?.let { CropRect(it.float("left"), it.float("top"), it.float("right", 1f), it.float("bottom", 1f)) },
             sourcePath = source.path, sourceOffset = source.offset.toLong(), sourceLength = source.length.toLong(), sourceHash = source.hash,
+            model3D = json.optJSONObject("model3D")?.let(Model3DJson::decode),
         )
     }
 

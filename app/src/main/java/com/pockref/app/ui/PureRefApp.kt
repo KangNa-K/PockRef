@@ -154,6 +154,7 @@ import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.VerticalAlignTop
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AlignHorizontalLeft
@@ -365,7 +366,7 @@ import com.pockref.app.model.SceneNaming
 import com.pockref.app.model.SelectionMode
 import com.pockref.app.model.hasSceneContent
 import com.pockref.app.model.isCanvasOpen
-import com.pockref.app.model.isCanvasOpen
+import com.pockref.app.model.GLB_MIME_TYPE
 import com.pockref.app.model.isImageLocked
 import com.pockref.app.model.Size2D
 import com.pockref.app.ui.settings.SettingsPanel
@@ -680,6 +681,9 @@ internal fun PockRefApp(
 ) {
     val importLauncher = rememberLauncherForActivityResult(OpenMultipleDocuments()) { uris ->
         onAction(PockRefAction.ImportImages(uris))
+    }
+    val modelImportLauncher = rememberLauncherForActivityResult(OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) onAction(PockRefAction.ImportImages(uris, modelsOnly = true))
     }
     val watermarkImageLauncher = rememberLauncherForActivityResult(OpenDocument()) { uri ->
         if (uri != null) onAction(PockRefAction.SelectWatermarkImage(uri))
@@ -1278,6 +1282,14 @@ internal fun PockRefApp(
 
 
     val chromePolicy = remember(state, minimalMode) { CanvasChromePolicy.resolve(state, minimalMode) }
+    val modelEdit = state.model3DEdit?.takeIf { it.floatingWindow == !showFloatingWindowButton }
+    val editedModel = modelEdit?.let { edit -> state.images.firstOrNull { it.id == edit.imageId } }
+    var liveModelVisible by remember(modelEdit) { mutableStateOf(false) }
+    LaunchedEffect(modelEdit, editedModel, state.globalImageLock, state.lockCanvasFrozen) {
+        if (modelEdit != null && (editedModel?.model3D == null ||
+                state.lockCanvasFrozen || state.isImageLocked(modelEdit.imageId))
+        ) onAction(PockRefAction.CancelModel3DEdit)
+    }
     LaunchedEffect(minimalMode) {
         if (minimalMode) {
             if (state.importSourceMenuOpen) onAction(PockRefAction.SetImportSourceMenuOpen(false))
@@ -1289,6 +1301,7 @@ internal fun PockRefApp(
     if (showShortcuts) ShortcutDialog { showShortcuts = false }
     androidx.compose.runtime.SideEffect {
         registerShortcutHandler?.invoke { shortcut ->
+            if (modelEdit != null) return@invoke true
             if (state.renameDialogValue != null || showShortcuts || !state.allowsShortcut(shortcut)) return@invoke false
             when (shortcut) {
                 CanvasShortcut.HELP -> showShortcuts = true
@@ -1487,6 +1500,10 @@ internal fun PockRefApp(
             val actionPanelBottomInset = Dimens.CornerInset + with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this).toDp() }
             CanvasPanel(
                 onOpenScene = onOpenScene,
+                onEditModel = { imageId ->
+                    onAction(PockRefAction.BeginModel3DEdit(imageId, !showFloatingWindowButton))
+                },
+                hideModelPreviewId = editedModel?.id?.takeIf { liveModelVisible },
                 chromePolicy = chromePolicy,
                 showMinimap = showFloatingWindowButton,
                 layerPanelBottomInset = actionPanelBottomInset,
@@ -1642,6 +1659,9 @@ internal fun PockRefApp(
                     onPickGallery = { galleryOpen = true },
                     onPickClipboard = onImportFromClipboard,
                     onPickFiles = onImport,
+                    onPickModels = {
+                        modelImportLauncher.launch(arrayOf(GLB_MIME_TYPE, "application/octet-stream"))
+                    },
                     onOpenScene = onOpenScene,
                     onSaveScene = onSaveScene,
                     onExportCanvas = exportWholeCanvas,
@@ -2001,6 +2021,30 @@ internal fun PockRefApp(
                 )
             }
         }
+        if (modelEdit != null && editedModel?.model3D != null) {
+            Model3DEditOverlay(
+                session = modelEdit,
+                image = editedModel,
+                canvasScale = state.canvasScale,
+                canvasOffset = state.canvasOffset,
+                onLiveVisibility = { liveModelVisible = it },
+                onAction = onAction,
+            )
+        } else if (minimalMode && state.model3DEdit == null && state.selectedGroupIds.isEmpty() &&
+            !state.isBusy && !state.markupModeActive && state.cropImageId == null && state.practiceState == null
+        ) {
+            val selected = state.selectedImageIds.singleOrNull()?.let { id ->
+                state.images.firstOrNull { it.id == id && it.model3D != null && !state.isImageLocked(id) }
+            }
+            if (selected != null) {
+                Box(Modifier.fillMaxSize()) {
+                    IconButton(
+                        onClick = { onAction(PockRefAction.BeginModel3DEdit(selected.id, floatingWindow = true)) },
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(Dimens.CornerInset),
+                    ) { Icon(Icons.Rounded.ViewInAr, contentDescription = "3D") }
+                }
+            }
+        }
     }
 }
 
@@ -2021,6 +2065,8 @@ private fun CanvasPanel(
     onAction: (PockRefAction) -> Unit,
     coreRuntime: com.pockref.app.core.CoreRuntime?,
     onOpenScene: () -> Unit,
+    onEditModel: (String) -> Unit,
+    hideModelPreviewId: String?,
     chromePolicy: CanvasChromePolicy,
     showMinimap: Boolean,
     hoverProgress: Float,
@@ -2084,6 +2130,7 @@ private fun CanvasPanel(
             .fillMaxSize()
     ) {
         PockRefCanvas(
+            hideModelPreviewId = hideModelPreviewId,
             showHdControl = chromePolicy.showToolbars,
             state = state,
             modifier = Modifier.fillMaxSize(),
@@ -2258,6 +2305,7 @@ private fun CanvasPanel(
                         selectedGifPlaybackImageId = selectedGifPlaybackImageId,
                         colorPanelBounds = colorPanelBounds,
                         colorPanelAboveHover = colorPanelAboveHover,
+                        onEditModel = onEditModel,
                     )
                 }
             }
@@ -2497,6 +2545,7 @@ private fun TopToolbar(
     onPickGallery: () -> Unit,
     onPickClipboard: () -> Unit,
     onPickFiles: () -> Unit,
+    onPickModels: () -> Unit,
     onOpenScene: () -> Unit,
     onSaveScene: () -> Unit,
     onExportCanvas: () -> Unit,
@@ -2679,6 +2728,13 @@ private fun TopToolbar(
                         onPickFiles()
                     }
                     ImportSourceMenuItem(
+                        icon = Icons.Rounded.ViewInAr,
+                        label = "导入 3D 模型",
+                    ) {
+                        onImportSourceMenuOpenChange(false)
+                        onPickModels()
+                    }
+                    ImportSourceMenuItem(
                         icon = Icons.Rounded.PhotoCamera,
                         label = "拍照",
                     ) {
@@ -2752,6 +2808,7 @@ internal fun SelectionBottomSheet(
     onChromeHeightChanged: (Dp) -> Unit = {},
     colorPanelBounds: MutableState<Rect?>? = null,
     colorPanelAboveHover: Boolean = false,
+    onEditModel: (String) -> Unit = {},
 ) {
     val density = LocalDensity.current
     DisposableEffect(colorPanelBounds) {
@@ -2798,6 +2855,9 @@ internal fun SelectionBottomSheet(
             state.images.firstOrNull { it.id == id }?.flipX == true
         }
     val isLockedPanel = allSelectedLocked
+    val selectedModel = activeSelectedIds.singleOrNull()?.let { id ->
+        state.images.firstOrNull { it.id == id && it.model3D != null && state.selectedGroupIds.isEmpty() }
+    }
     val selectedGifPlaybackSource = selectedGifPlaybackImageId
         ?.let { gifPlaybackSources[it] }
     val selectedGifPlaybackState = selectedGifPlaybackImageId
@@ -2824,9 +2884,13 @@ internal fun SelectionBottomSheet(
     @Suppress("DEPRECATION")
     val alignRightIcon = Icons.Rounded.AlignHorizontalRight
     val batch = state.multiSelectMode || state.boxSelectMode
+    val modelEditAction = selectedModel?.let { model ->
+        SheetActionSpec(Icons.Rounded.ViewInAr, "3D", false) { onEditModel(model.id) }
+    }
     val transforms = if (batch) {
-        listOf(
+        listOfNotNull(
             flip,
+            modelEditAction,
             SheetActionSpec(Icons.Rounded.VerticalAlignTop, "向上对齐", false) {
                 onAction(PockRefAction.BatchAlign(AlignMode.ALIGN_TOP))
             },
@@ -2843,8 +2907,8 @@ internal fun SelectionBottomSheet(
     } else {
         listOf(
             flip,
-            SheetActionSpec(Icons.Rounded.Crop, "裁切", false) {
-                onAction(PockRefAction.EnterCropMode)
+            modelEditAction ?: run {
+                SheetActionSpec(Icons.Rounded.Crop, "裁切", false) { onAction(PockRefAction.EnterCropMode) }
             },
             SheetActionSpec(CanvasToolIcons.Rotate, "右旋 90°", false) {
                 onAction(PockRefAction.RotateRight)
@@ -2901,7 +2965,7 @@ internal fun SelectionBottomSheet(
         state.requiresGroupFlattening -> listOf(groupActions, listOf(exportAction))
         isLockedPanel -> listOf(groupActions, listOf(flip, lockAction, grayscale), listOf(exportAction), listOf(deletion))
         else -> listOf(
-            groupActions, transforms, listOf(duplicate, lockAction, grayscale),
+            groupActions, transforms, listOfNotNull(duplicate, lockAction, grayscale.takeIf { selectedModel == null }),
             listOf(secondary, exportAction), listOf(deletion),
         )
     }.filter { it.isNotEmpty() }
@@ -5098,6 +5162,7 @@ private fun decodeSampledBitmap(
 
 @Composable
 private fun PockRefCanvas(
+    hideModelPreviewId: String?,
     showHdControl: Boolean,
     state: PockRefUiState,
     coreRuntime: com.pockref.app.core.CoreRuntime?,
@@ -8554,6 +8619,7 @@ private fun PockRefCanvas(
                 val aabb = imageWorldAabb(image)
                 if (!rectsIntersect(aabb, viewRect)) return@forEach
             }
+            if (image.id == hideModelPreviewId) return@forEach
             val gifSource = gifPlaybackSources[image.id]
             val gifState = if (gifSource != null) {
                 gifPlaybackStates[image.id] ?: GifPlaybackState()
@@ -10971,7 +11037,7 @@ private fun ExportDialogHost(
                         modifier = Modifier.weight(1f),
                         horizontalAlignment = Alignment.Start,
                     ) {
-                        Text("逐张导出原始图像")
+                        Text("导出原始文件")
                         Text(
                             "保留原始格式和文件内容,选择一个目标文件夹",
                             style = MaterialTheme.typography.bodySmall,

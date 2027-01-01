@@ -516,6 +516,7 @@ private fun buildImageUpdate(oldImg: SceneImage, newImg: SceneImage): SceneDiff.
         oldImg.locked != newImg.locked ||
         oldImg.zIndex != newImg.zIndex ||
         oldImg.cropRect != newImg.cropRect ||
+        oldImg.model3D != newImg.model3D ||
         oldImg.posterizeLevels != newImg.posterizeLevels
     ) {
         return null

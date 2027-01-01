@@ -71,10 +71,25 @@ class CoreRuntime(
         adoptPreparedSources(scene, prepared).also { preparedScenes = null }
     }
 
-    fun compactImage(image: SceneImage): SceneImage = sources.externalize(image, resolveBytes)
+    internal fun retainModelSource(source: CoreSourceRef): CoreSourceRef = sources.importRegion(source)
+
+    fun compactImage(image: SceneImage): SceneImage = compactImage(image, ::retainModelSource)
+
+    private fun compactImage(
+        image: SceneImage,
+        retainSource: (CoreSourceRef) -> CoreSourceRef,
+    ): SceneImage {
+        val preview = sources.externalize(image, resolveBytes)
+        val model = preview.model3D ?: return preview
+        val source = retainSource(model.source)
+        return if (source == model.source) preview else preview.copy(model3D = model.copy(source = source))
+    }
 
     fun compactSources(scene: PockRefScene): PockRefScene {
-        val images = scene.images.map(::compactImage)
+        val modelSources = mutableMapOf<CoreSourceRef, CoreSourceRef>()
+        val images = scene.images.map { image ->
+            compactImage(image) { source -> modelSources.getOrPut(source) { retainModelSource(source) } }
+        }
         scene.watermark?.let { sources.put(it.imageBytes) }
         return if (images.indices.all { images[it] === scene.images[it] }) scene else scene.copy(images = images).also {
             SceneJsonMapper.transferExtensions(scene, it)
@@ -247,7 +262,11 @@ class CoreRuntime(
     /** The Kotlin parser remains an explicit fallback. File sessions never replace the editor. */
     fun readScene(path: String, kotlinScene: PockRefScene): PockRefScene {
         return try {
-            readNative(path)
+            val scene = readNative(path)
+            // The fallback reader also verifies the embedded model table. Avoid
+            // accepting a native snapshot that dropped an editable attachment.
+            check(scene.images.count { it.model3D != null } == kotlinScene.images.count { it.model3D != null })
+            scene
         } catch (error: Exception) {
             diagnostic("RUST native read failed, using Kotlin scene", error)
             kotlinScene
@@ -404,7 +423,10 @@ class CoreRuntime(
     }
 
     private fun sourcesReady(scene: PockRefScene, before: PockRefScene?): Boolean {
-        if (scene.images !== before?.images && scene.images.any { sources.preparedSource(it)?.let(sources::owns) != true }) return false
+        if (scene.images !== before?.images && scene.images.any {
+                sources.preparedSource(it)?.let(sources::owns) != true ||
+                    it.model3D?.source?.let { source -> !sources.owns(source) } == true
+            }) return false
         return scene.watermark?.let { sources.preparedSource(it.imageBytes) != null } ?: true
     }
 
@@ -596,9 +618,14 @@ class CoreRuntime(
             val source = compacted[image.id]
             if (original != null && source != null && source !== original && sameImageSource(image, original)) {
                 changed = true
+                val model = image.model3D?.let { current ->
+                    source.model3D?.takeIf { current.source == original.model3D?.source }
+                        ?.let { current.copy(source = it.source) } ?: current
+                }
                 image.copy(imageBytes = source.imageBytes, imageByteOffset = source.imageByteOffset,
                     imageByteLength = source.imageByteLength, sourcePath = source.sourcePath,
-                    sourceOffset = source.sourceOffset, sourceLength = source.sourceLength, sourceHash = source.sourceHash)
+                    sourceOffset = source.sourceOffset, sourceLength = source.sourceLength, sourceHash = source.sourceHash,
+                    model3D = model)
             } else image
         }
         return if (changed) scene.copy(images = images).also { SceneJsonMapper.transferExtensions(scene, it) } else scene

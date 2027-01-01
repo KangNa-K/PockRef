@@ -17,6 +17,7 @@ import org.json.JSONObject
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import com.pockref.app.core.CoreSourceRef
 import com.pockref.app.model.CanvasMarkupText
 import com.pockref.app.model.ColorAdjust
 import com.pockref.app.model.CropRect
@@ -172,7 +173,7 @@ class PurFileParser {
      */
     val sourceRaf: RandomAccessFile? get() = dbFile
 
-    /** The rotated SQLite file used by V2 lazy image records, if any. */
+    /** Backing file for lazy V2 image and model ranges, if any. */
     val lazySourceFile: File? get() = imageTempFile ?: dbTempFile
 
     fun parseHeader(bytes: ByteArray): PurHeader {
@@ -330,7 +331,12 @@ class PurFileParser {
             try {
                 val privateMetadata = readV2PockRefMetadata(db)
                 val images = FileOutputStream(imagesFile).use { output ->
-                    readV2SceneImages(db, output, imagesFile, privateMetadata)
+                    val previews = readV2SceneImages(db, output, imagesFile, privateMetadata)
+                    val models = PurModelResources.metadata(privateMetadata)
+                    checkV2ModelPreviews(db, previews, models)
+                    PurModelResources.attach(previews, models) { resource ->
+                        readV2ModelResource(db, output, imagesFile, resource)
+                    }
                 }
                 val shared = privateMetadata?.let(SharedMarkupCodec::decode)
                 val nativeIDs = privateMetadata?.optJSONArray("sharedMarkupNativeItemIDs")?.let { ids ->
@@ -868,6 +874,20 @@ class PurFileParser {
 
     private data class V2BlobReference(val offset: Long, val length: Int)
 
+    private fun checkV2ModelPreviews(db: SQLiteDatabase, previews: List<SceneImage>, models: JSONObject?) {
+        if (models == null || models.length() == 0) return
+        val missing = models.keys().asSequence().toMutableSet()
+        previews.forEach { missing.remove(it.id) }
+        if (missing.isEmpty()) return
+        // Desktop deletion can leave stale associations in the private metadata.
+        db.rawQuery("SELECT id FROM items_images", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val itemId = cursor.getLong(0)
+                check("pur-v2-image-$itemId" !in missing) { "无法读取 3D 模型预览（画板项目 $itemId）" }
+            }
+        }
+    }
+
     /** Copy one blob at a time using bounded SQLite substr reads. */
     private fun copyV2ImageBlob(
         db: SQLiteDatabase,
@@ -899,6 +919,35 @@ class PurFileParser {
             }
             if (copied == length) V2BlobReference(offset, copied.toInt()) else null
         }.onFailure { Log.w(TAG, "V2 blob copy failed for image $imageId", it) }.getOrNull()
+
+    private fun readV2ModelResource(
+        db: SQLiteDatabase,
+        output: FileOutputStream,
+        source: File,
+        resource: PurModelResources.Resource,
+    ): CoreSourceRef {
+        val offset = output.channel.position()
+        var copied = 0L
+        var index = 0L
+        val chunkSize = PurModelResources.CHUNK_SIZE
+        db.rawQuery(
+            "SELECT chunk_index, CASE WHEN length(data) BETWEEN 1 AND $chunkSize THEN data END " +
+                "FROM pockref_model_chunks WHERE hash = ? ORDER BY chunk_index",
+            arrayOf(resource.hash),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val expected = minOf(chunkSize.toLong(), resource.length - copied).toInt()
+                require(expected > 0 && cursor.getLong(0) == index++ &&
+                    cursor.getType(1) == android.database.Cursor.FIELD_TYPE_BLOB) { "GLB 资源数据块无效" }
+                val data = cursor.getBlob(1)
+                require(data.size == expected) { "GLB 资源数据块长度无效" }
+                output.write(data)
+                copied += data.size
+            }
+        }
+        require(copied == resource.length) { "GLB 资源不完整" }
+        return PurModelResources.verifiedSource(source, offset, resource)
+    }
 
     private fun formatMimeType(format: String): String = when (format.trim().lowercase()) {
         "png" -> "image/png"

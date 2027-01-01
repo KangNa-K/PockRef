@@ -100,6 +100,7 @@ internal enum class CanvasShortcut(
 }
 
 internal fun PockRefUiState.allowsShortcut(key: CanvasShortcut): Boolean {
+    if (model3DEdit != null) return false
     if (isBusy || isSaving || practiceState != null || practiceConfigSheetOpen || settingsSheetOpen ||
         importSourceMenuOpen || showBackgroundPicker || showExportDialog || showExportCanvasDialog ||
         showUnsavedChangesDialog || showSaveSceneNameDialog || renameDialogValue != null ||

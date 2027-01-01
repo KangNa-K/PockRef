@@ -251,6 +251,12 @@ fn read_metadata(r: &mut Reader<File>, limit: u64) -> Result<Value> {
 }
 
 pub(super) fn write(file: &mut File, scene: &Value) -> Result<()> {
+    if array(scene, "images")
+        .iter()
+        .any(|image| !image["model3D"].is_null())
+    {
+        return Err(unsupported("legacy PUR cannot store GLB resources"));
+    }
     // Legacy has no editable native vector item representation. The Kotlin path
     // renders a desktop overlay, which requires Android graphics/font services.
     if !array(scene, "markupStrokes").is_empty() || !array(scene, "markupTexts").is_empty() {
@@ -313,6 +319,7 @@ pub(super) fn write(file: &mut File, scene: &Value) -> Result<()> {
     file.u32be(payload.len() as u32)?;
     file.write_all(&payload)?;
     let mut metadata = markup::metadata(scene)?;
+    super::models::clear_metadata(&mut metadata);
     metadata["displayName"] = json!(text(scene, "name", ""));
     let mut background = rgba(argb(&scene["backgroundColor"], 0xff111111));
     merge_missing(&mut background, &metadata["backgroundColor"]);

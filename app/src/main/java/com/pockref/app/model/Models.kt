@@ -51,6 +51,8 @@ data class SceneImage(
     val sourceOffset: Long = 0,
     val sourceLength: Long = 0,
     val sourceHash: String? = null,
+    /** The image source is the current view's PNG. This holds the editable original. */
+    val model3D: Model3D? = null,
 )
 
 /** Transient original-pixel sample; deliberately excluded from scene data. */
@@ -954,6 +956,7 @@ data class PockRefUiState(
      */
     val sceneDefaultAlignment: ImageAlignment = ImageAlignment.CENTER,
     val selectedImageId: String? = null,
+    val model3DEdit: Model3DEditSession? = null,
     val selectedImageIds: Set<String> = emptySet(),
     /** True while the selected grayscale images expose posterize controls. */
     val posterizeControlsVisible: Boolean = false,
@@ -1851,6 +1854,8 @@ fun PockRefUiState.isImageLocked(imageId: String?): Boolean {
     ) return true
     return groups.firstOrNull { it.contains(imageId) }?.positionLocked == true
 }
+
+val PockRefUiState.model3DEditId: String? get() = model3DEdit?.imageId
 
 val PockRefUiState.selectedGroups: List<SceneGroup>
     get() = if (editingGroupId != null) emptyList()
