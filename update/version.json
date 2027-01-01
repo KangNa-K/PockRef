@@ -1,9 +1,9 @@
 {
-  "versionCode": 70,
-  "versionName": "2.9.0",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/983297973",
-  "sha256": "0cc7c0199e910b96c8d50136ccc5310edd55532d4e3d16df5c5c0c9205248a59",
-  "size": 22515294,
-  "notes": "# PockRef 2.9.0\n\n- 支持从文件选择器或其他应用导入 GLB 3D 模型，并将模型预览放到参考图板上。\n- 选中模型即可打开 3D 编辑器，调整视角、缩放和光照，保存后更新图板上的预览。悬浮窗也支持编辑。\n- PUR 场景和自动保存会保留原始模型与视角设置，重新打开后可继续编辑。\n",
-  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.9.0"
+  "versionCode": 71,
+  "versionName": "2.9.1",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/985140527",
+  "sha256": "e4686b43f0c6f0d14797567aafab20cf6a50bff2bf49fc723a136523822aab6a",
+  "size": 22519034,
+  "notes": "# PockRef 2.9.1\n\n- 修复 3D 模型在编辑模式中放大时，两侧在画布内提前被裁切的问题。\n- 修复点击「完成」后模型预览被裁切的问题。保存时保留画板上的边框和位置，必要时调整模型在边框内的平移或缩放，让模型完整显示。\n- 已经被裁切的模型可重新进入 3D 模式，再点「完成」更新预览。\n",
+  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.9.1"
 }
