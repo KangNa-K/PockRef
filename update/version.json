@@ -1,9 +1,9 @@
 {
-  "versionCode": 71,
-  "versionName": "2.9.1",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/985140527",
-  "sha256": "e4686b43f0c6f0d14797567aafab20cf6a50bff2bf49fc723a136523822aab6a",
-  "size": 22519034,
-  "notes": "# PockRef 2.9.1\n\n- 修复 3D 模型在编辑模式中放大时，两侧在画布内提前被裁切的问题。\n- 修复点击「完成」后模型预览被裁切的问题。保存时保留画板上的边框和位置，必要时调整模型在边框内的平移或缩放，让模型完整显示。\n- 已经被裁切的模型可重新进入 3D 模式，再点「完成」更新预览。\n",
-  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.9.1"
+  "versionCode": 72,
+  "versionName": "2.9.2",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/PockRef/releases/assets/987363458",
+  "sha256": "9192dc46d2c0915bd877f615395767024ec88b187cacc6453ca0016396c20c93",
+  "size": 22520850,
+  "notes": "# PockRef 2.9.2\n\n- 修复带 GLB 模型的 `.pur` 文件在桌面版 PureRef 中需要手动尝试修复才能打开的问题。\n- GLB 模型数据随图片预览保存，PureRef 桌面端重存文件后，PockRef 仍可恢复模型并继续编辑。\n",
+  "releaseUrl": "https://github.com/KangNa-K/PockRef/releases/tag/release-2.9.2"
 }
