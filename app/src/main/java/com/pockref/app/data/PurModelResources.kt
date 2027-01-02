@@ -8,6 +8,8 @@ import com.pockref.app.model3d.GlbValidator
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 
 /** Shared by PRFA v8 and the private SQLite resources in a PureRef 2.x canvas. */
@@ -18,6 +20,85 @@ internal object PurModelResources {
     private const val MIN_LENGTH = 24L
     private const val JSON_CHUNK_TYPE = 0x4E4F534A
     private val sha256 = Regex("[0-9a-f]{64}")
+    private val embeddedMagic = "PockRef3D".toByteArray(Charsets.US_ASCII)
+
+    data class EmbeddedTrailer(
+        val metadata: JSONObject,
+        val model: Resource?,
+        val previewLength: Long,
+        val modelBytesOffset: Long,
+    )
+
+    fun appendEmbeddedTrailer(
+        preview: ByteArray,
+        metadata: JSONObject,
+        model: Resource?,
+        source: CoreSourceRef?,
+    ): ByteArray {
+        require((model == null) == (source == null))
+        val json = metadata.toString().toByteArray(Charsets.UTF_8)
+        val modelLength = model?.length ?: 0L
+        val totalLength = preview.size.toLong() + json.size + modelLength + 21L
+        require(totalLength <= Int.MAX_VALUE) { "Embedded image data exceeds supported size" }
+        val output = ByteArray(totalLength.toInt())
+        preview.copyInto(output)
+        json.copyInto(output, preview.size)
+        var modelOffset = preview.size + json.size
+        if (model != null && source != null) {
+            verify(source, model) { bytes, count ->
+                bytes.copyInto(output, modelOffset, 0, count)
+                modelOffset += count
+            }
+        }
+        ByteBuffer.wrap(output).order(ByteOrder.BIG_ENDIAN).apply {
+            position(modelOffset)
+            putInt(json.size)
+            putLong(modelLength)
+            put(embeddedMagic)
+        }
+        return output
+    }
+
+    fun readEmbeddedTrailer(file: RandomAccessFile, offset: Long, length: Long): EmbeddedTrailer? {
+        if (length < 21L) return null
+        file.seek(offset + length - 21L)
+        val jsonLength = file.readInt()
+        val modelLength = file.readLong()
+        val magic = ByteArray(embeddedMagic.size).also(file::readFully)
+        if (!magic.contentEquals(embeddedMagic) || jsonLength < 2 || modelLength < 0L ||
+            jsonLength.toLong() + modelLength + 21L > length) return null
+        val jsonOffset = offset + length - 21L - modelLength - jsonLength
+        val jsonBytes = ByteArray(jsonLength)
+        file.seek(jsonOffset)
+        file.readFully(jsonBytes)
+        val metadata = JSONObject(String(jsonBytes, Charsets.UTF_8))
+        val descriptor = metadata.optJSONObject("model")
+        val resource = if (modelLength == 0L) {
+            require(descriptor == null) { "Embedded GLB descriptor is missing its payload" }
+            null
+        } else {
+            requireNotNull(descriptor) { "Embedded GLB descriptor is missing" }
+            val sourceDescriptor = descriptor.optJSONObject("source") ?: descriptor
+            val resource = resource(sourceDescriptor.getString("hash"), modelLength)
+            val expectedHash = sourceDescriptor.optString("hash")
+            val digest = MessageDigest.getInstance("SHA-256")
+            val modelOffset = jsonOffset + jsonLength
+            file.seek(modelOffset)
+            val buffer = ByteArray(CHUNK_SIZE)
+            var remaining = modelLength
+            while (remaining > 0L) {
+                val count = minOf(buffer.size.toLong(), remaining).toInt()
+                file.readFully(buffer, 0, count)
+                digest.update(buffer, 0, count)
+                remaining -= count
+            }
+            require(digest.digest().joinToString("") { "%02x".format(it) } == expectedHash) {
+                "Embedded GLB checksum mismatch"
+            }
+            resource
+        }
+        return EmbeddedTrailer(metadata, resource, jsonOffset - offset, jsonOffset + jsonLength)
+    }
 
     data class Resource(val hash: String, val length: Long)
     data class Prepared(val metadata: JSONObject, val sources: Map<Resource, CoreSourceRef>)

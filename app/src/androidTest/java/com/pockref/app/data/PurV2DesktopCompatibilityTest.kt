@@ -5,9 +5,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.pockref.app.core.CoreSourceRef
 import com.pockref.app.model.CanvasMarkupStroke
 import com.pockref.app.model.CanvasMarkupText
 import com.pockref.app.model.CropRect
+import com.pockref.app.model.Model3D
 import com.pockref.app.model.PockRefScene
 import com.pockref.app.model.SceneGroup
 import com.pockref.app.model.SceneImage
@@ -197,6 +199,60 @@ class PurV2DesktopCompatibilityTest {
         assertEquals(2, loaded.groups.single().imageIds.size)
         assertEquals("Geometry check", loaded.markupTexts.single().text)
         assertEquals(1, loaded.markupStrokes.size)
+    }
+
+    @Test
+    fun glbSaveAndReopenPreservesPreviewAndEditableModel() {
+        val preview = asset("image-1.png")
+        val glb = File.createTempFile("pockref-desktop-glb-", ".glb", context.cacheDir)
+        val saved = File(context.filesDir, "android-glb-desktop-compatibility.pur")
+        try {
+            val modelBytes = minimalGlb()
+            glb.writeBytes(modelBytes)
+            val image = image(1, Offset.Zero).copy(
+                name = "Model preview.png",
+                imageBytes = preview,
+                model3D = Model3D(CoreSourceRef(glb.absolutePath, length = modelBytes.size.toULong())),
+            )
+            codec.writePureRefCompatible(PockRefScene(name = "GLB desktop compatibility", images = listOf(image)),
+                saved.outputStream(), context.cacheDir)
+
+            withDatabase(saved) { db ->
+                db.rawQuery("SELECT data, format, source_type FROM images", null).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    val payload = cursor.getBlob(0)
+                    assertArrayEquals("PureRef must receive the static PNG preview", preview,
+                        payload.copyOfRange(0, preview.size))
+                    assertEquals("PNG", cursor.getString(1))
+                    assertEquals(1, cursor.getInt(2))
+                }
+                db.rawQuery("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE 'pockref_%'", null).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals("PureRef must retain GLB data without private SQLite tables", 0, cursor.getInt(0))
+                }
+                db.rawQuery("SELECT data FROM images", null).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    val payload = cursor.getBlob(0)
+                    assertArrayEquals(preview, payload.copyOfRange(0, preview.size))
+                    assertTrue(payload.copyOfRange(payload.size - 9, payload.size)
+                        .contentEquals("PockRef3D".toByteArray(Charsets.US_ASCII)))
+                }
+            }
+
+            val reopened = codec.readFromFile(saved).images.single()
+            assertArrayEquals(preview, ImageSourceReader.read(reopened))
+            val restoredModel = requireNotNull(reopened.model3D)
+            RandomAccessFile(restoredModel.source.path, "r").use { input ->
+                input.seek(restoredModel.source.offset.toLong())
+                val restored = ByteArray(restoredModel.source.length.toInt())
+                input.readFully(restored)
+                assertArrayEquals(modelBytes, restored)
+            }
+        } finally {
+            codec.release()
+            glb.delete()
+            saved.delete()
+        }
     }
 
     @Test
@@ -445,6 +501,16 @@ class PurV2DesktopCompatibilityTest {
     )
 
     private fun asset(name: String): ByteArray = instrumentation.context.assets.open("pur-compat/$name").use { it.readBytes() }
+
+    private fun minimalGlb(): ByteArray {
+        val json = "{\"asset\":{\"version\":\"2.0\"}}".toByteArray(Charsets.UTF_8)
+        val paddedLength = (json.size + 3) and -4
+        return ByteBuffer.allocate(20 + paddedLength).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(0x46546C67).putInt(2).putInt(20 + paddedLength)
+            .putInt(paddedLength).putInt(0x4E4F534A)
+            .put(json).put(ByteArray(paddedLength - json.size) { 0x20 })
+            .array()
+    }
 
     private fun save(scene: PockRefScene, name: String): File = File(context.filesDir, name).apply {
         outputStream().use { codec.writePureRefCompatible(scene, it, context.cacheDir) }

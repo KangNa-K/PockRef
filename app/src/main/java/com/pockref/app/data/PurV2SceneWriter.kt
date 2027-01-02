@@ -40,6 +40,7 @@ internal class PurV2SceneWriter(
         check(workDir.isDirectory || workDir.mkdirs()) { "Unable to create V2 save directory" }
 
         val images = scene.images.sortedBy { it.zIndex }
+        val models = PurModelResources.prepare(images) { index, _ -> "pur-v2-image-${index + 1}" }
         require(scene.groups.map { it.id }.distinct().size == scene.groups.size) { "组 ID 重复，无法保存原生 V2 文件" }
         val memberships = scene.groups.flatMap { group -> group.imageIds.map { it to group.id } }
         require(memberships.map { it.first }.distinct().size == memberships.size) { "图片不能同时属于多个组" }
@@ -58,7 +59,7 @@ internal class PurV2SceneWriter(
             val outputFile = File.createTempFile("pockref-v2-scene-", ".pur", workDir)
             wrappedFile = outputFile
             val thumbnail = thumbnailData(images)
-            writeDatabase(scene, images, thumbnail, dbFile)
+            writeDatabase(scene, images, thumbnail, models, dbFile)
             wrapDatabase(dbFile, outputFile, images.size, thumbnail)
             outputFile.inputStream().buffered(BUFFER_SIZE).use { it.copyTo(output, BUFFER_SIZE) }
         } finally {
@@ -71,20 +72,21 @@ internal class PurV2SceneWriter(
         scene: PockRefScene,
         images: List<SceneImage>,
         thumbnail: ByteArray,
+        models: PurModelResources.Prepared,
         dbFile: File,
     ) {
         val db = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
         try {
             db.rawQuery("PRAGMA journal_mode=OFF", null).use { }
             db.execSQL("PRAGMA synchronous=OFF")
-            createSchema(db)
-            db.transaction { insertScene(db, scene, images, thumbnail) }
+            createSchema(db, models.sources.isEmpty())
+            db.transaction { insertScene(db, scene, images, thumbnail, models) }
         } finally {
             db.close()
         }
     }
 
-    private fun createSchema(db: SQLiteDatabase) {
+    private fun createSchema(db: SQLiteDatabase, includePrivateMetadataTable: Boolean) {
         db.execSQL("CREATE TABLE images (width INTEGER,source_type INTEGER,source TEXT,checksum TEXT,origin TEXT,data BLOB,format TEXT,height INTEGER,id INTEGER PRIMARY KEY)")
         db.execSQL("CREATE TABLE items (comment INTEGER,opacity REAL,z REAL,locked INTEGER,sort_order BLOB,parent INTEGER,transform BLOB,name TEXT,id INTEGER PRIMARY KEY)")
         db.execSQL("CREATE TABLE items_drawings (strokes BLOB,id INTEGER PRIMARY KEY)")
@@ -92,7 +94,7 @@ internal class PurV2SceneWriter(
         db.execSQL("CREATE TABLE items_images (playback_frame INTEGER,playback_state INTEGER,flags INTEGER,image_bounds BLOB,playback_speed REAL,image_transform BLOB,image INTEGER,id INTEGER PRIMARY KEY)")
         db.execSQL("CREATE TABLE items_notes (fixed_size TEXT,background_color TEXT,text TEXT,style INTEGER,text_color TEXT,id INTEGER PRIMARY KEY)")
         db.execSQL("CREATE TABLE metadata (last_save_path TEXT,last_load_checksum TEXT,thumbnail BLOB,saved INTEGER,vertical_scroll INTEGER,last_load_path TEXT,horizontal_scroll INTEGER,scene_rect TEXT,view_transform TEXT,application_version TEXT,id INTEGER PRIMARY KEY)")
-        db.execSQL("CREATE TABLE pockref_metadata (json BLOB,id INTEGER PRIMARY KEY)")
+        if (includePrivateMetadataTable) db.execSQL("CREATE TABLE pockref_metadata (json BLOB,id INTEGER PRIMARY KEY)")
     }
 
     private fun insertScene(
@@ -100,6 +102,7 @@ internal class PurV2SceneWriter(
         scene: PockRefScene,
         images: List<SceneImage>,
         thumbnail: ByteArray,
+        models: PurModelResources.Prepared,
     ) {
         val displayName = scene.name.ifBlank { "Untitled" }
         val pseudoPath = "/PockRef/$displayName.pur"
@@ -221,8 +224,7 @@ internal class PurV2SceneWriter(
             })
         }
 
-        val models = PurModelResources.prepare(images) { index, _ -> "pur-v2-image-${index + 1}" }
-        insertModelResources(db, models)
+        if (models.sources.isEmpty()) insertModelResources(db, models)
         val textItemIds = insertMarkupTexts(db, scene, groupRows.size, markupLayerItemIds)
         val drawingItemIds = insertMarkupDrawings(
             db = db,
@@ -230,7 +232,35 @@ internal class PurV2SceneWriter(
             firstId = images.size + groupRows.size + markupLayerRows.size + scene.markupTexts.size + 1L,
             markupLayerItemIds = markupLayerItemIds,
         )
-        insertPockRefMetadata(db, scene, images, groupRows, imageItemIds, textItemIds, drawingItemIds, models.metadata)
+        val privateMetadata = buildPockRefMetadata(
+            scene, images, groupRows, imageItemIds, textItemIds, drawingItemIds, models.metadata,
+        )
+        if (models.sources.isEmpty()) {
+            db.insertOrThrow("pockref_metadata", null, ContentValues().apply {
+                put("json", privateMetadata.toString().toByteArray(Charsets.UTF_8))
+                put("id", 1L)
+            })
+        } else {
+            images.forEachIndexed { index, image ->
+                val modelMetadata = models.metadata.optJSONObject("pur-v2-image-${index + 1}")
+                val descriptor = modelMetadata?.getJSONObject("source")
+                val resource = descriptor?.let {
+                    PurModelResources.resource(it.getString("hash"), it.getLong("length"))
+                }
+                val source = resource?.let(models.sources::get)
+                val trailerMetadata = JSONObject().apply {
+                    if (index == 0) put("scene", privateMetadata)
+                    if (modelMetadata != null) put("model", modelMetadata)
+                }
+                val base = db.rawQuery("SELECT data FROM images WHERE id=?", arrayOf((index + 1).toString())).use { cursor ->
+                    check(cursor.moveToFirst()) { "Saved image preview is missing" }
+                    cursor.getBlob(0)
+                }
+                val embedded = PurModelResources.appendEmbeddedTrailer(base, trailerMetadata, resource, source)
+                db.update("images", ContentValues().apply { put("data", embedded) }, "id=?",
+                    arrayOf((index + 1).toString()))
+            }
+        }
     }
 
     private fun insertModelResources(db: SQLiteDatabase, models: PurModelResources.Prepared) {
@@ -342,8 +372,7 @@ internal class PurV2SceneWriter(
         put(column, String(payload, Charsets.ISO_8859_1))
     }
 
-    private fun insertPockRefMetadata(
-        db: SQLiteDatabase,
+    private fun buildPockRefMetadata(
         scene: PockRefScene,
         images: List<SceneImage>,
         groups: List<SceneGroup>,
@@ -351,7 +380,7 @@ internal class PurV2SceneWriter(
         textItemIds: List<Long>,
         drawingItemIds: List<Long>,
         models: JSONObject,
-    ) {
+    ): JSONObject {
         val imageMetadata = JSONObject()
         images.forEach { image ->
             val itemId = imageIds[image.id] ?: return@forEach
@@ -424,10 +453,7 @@ internal class PurV2SceneWriter(
                 drawingItemIds.forEach { put(it) }
             })
         }
-        db.insertOrThrow("pockref_metadata", null, ContentValues().apply {
-            put("json", metadata.toString().toByteArray(Charsets.UTF_8))
-            put("id", 1L)
-        })
+        return metadata
     }
 
     private fun wrapDatabase(dbFile: File, outputFile: File, imageCount: Int, thumbnail: ByteArray) {

@@ -95,6 +95,8 @@ class PurFileParser {
     @Volatile
     private var imageTempFile: File? = null
 
+    private val embeddedModelSources = mutableMapOf<PurModelResources.Resource, CoreSourceRef>()
+
     /**
      * Bind a RandomAccessFile to this parser for lazy byte reading.
      * Called by the scene-loading code after parseFromFile succeeds.
@@ -314,6 +316,7 @@ class PurFileParser {
     )
 
     private fun parseV2Format(raf: RandomAccessFile, file: File, header: PurHeader): PockRefScene {
+        embeddedModelSources.clear()
         val sqliteOffset = findV2SQLiteHeaderOffset(raf, file.length(), header.sqliteOffset)
             ?: error("PureRef v2 SQLite header not found")
         val dbFile = prepareV2SQLiteDatabase(file, sqliteOffset)
@@ -335,7 +338,8 @@ class PurFileParser {
                     val models = PurModelResources.metadata(privateMetadata)
                     checkV2ModelPreviews(db, previews, models)
                     PurModelResources.attach(previews, models) { resource ->
-                        readV2ModelResource(db, output, imagesFile, resource)
+                        embeddedModelSources[resource]
+                            ?: readV2ModelResource(db, output, imagesFile, resource)
                     }
                 }
                 val shared = privateMetadata?.let(SharedMarkupCodec::decode)
@@ -387,18 +391,44 @@ class PurFileParser {
     private fun readV2PockRefMetadata(db: SQLiteDatabase): JSONObject? {
         val exists = db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pockref_metadata'", null)
             .use { it.moveToFirst() }
-        if (!exists) return null
-        return db.rawQuery("SELECT json FROM pockref_metadata ORDER BY id LIMIT 1", emptyArray()).use { cursor ->
-            if (!cursor.moveToFirst() || cursor.isNull(0)) return@use null
-            val bytes = if (cursor.getType(0) == android.database.Cursor.FIELD_TYPE_BLOB) {
-                cursor.getBlob(0)
-            } else {
-                cursor.getString(0).toByteArray(Charsets.UTF_8)
+        if (exists) {
+            db.rawQuery("SELECT json FROM pockref_metadata ORDER BY id LIMIT 1", emptyArray()).use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) {
+                    val bytes = if (cursor.getType(0) == android.database.Cursor.FIELD_TYPE_BLOB) {
+                        cursor.getBlob(0)
+                    } else {
+                        cursor.getString(0).toByteArray(Charsets.UTF_8)
+                    }
+                    require(bytes.size <= 32 * 1024 * 1024) { "标记元数据超出安全限制" }
+                    return JSONObject(String(bytes, Charsets.UTF_8))
+                }
             }
-            require(bytes.size <= 32 * 1024 * 1024) { "标记元数据超出安全限制" }
-            JSONObject(String(bytes, Charsets.UTF_8))
         }
+        val trailer = readV2EmbeddedMetadata(db) ?: return null
+        return trailer.optJSONObject("scene")
     }
+
+    private fun readV2EmbeddedMetadata(db: SQLiteDatabase): JSONObject? = runCatching {
+        val length = db.rawQuery("SELECT length(data) FROM images WHERE id=1", null).use { cursor ->
+            if (!cursor.moveToFirst() || cursor.isNull(0)) return@runCatching null
+            cursor.getLong(0)
+        }
+        if (length < 20L) return@runCatching null
+        val footer = db.rawQuery("SELECT substr(data, length(data)-20, 21) FROM images WHERE id=1", null)
+            .use { cursor -> if (cursor.moveToFirst()) cursor.getBlob(0) else return@runCatching null }
+        val buffer = ByteBuffer.wrap(footer).order(ByteOrder.BIG_ENDIAN)
+        val jsonLength = buffer.int
+        val modelLength = buffer.long
+        val magic = ByteArray(9).also(buffer::get)
+        if (!magic.contentEquals("PockRef3D".toByteArray(Charsets.US_ASCII)) || jsonLength < 2 ||
+            modelLength < 0 || jsonLength.toLong() + modelLength + 21L > length) return@runCatching null
+        val jsonStart = length - 21L - modelLength - jsonLength
+        val bytes = db.rawQuery("SELECT substr(data, ?, ?) FROM images WHERE id=1",
+            arrayOf((jsonStart + 1).toString(), jsonLength.toString())).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getBlob(0) else return@runCatching null
+        }
+        JSONObject(String(bytes, Charsets.UTF_8))
+    }.onFailure { Log.w(TAG, "Embedded PockRef metadata could not be read", it) }.getOrNull()
 
     private fun readV2BackgroundColor(metadata: JSONObject?): Color {
         val value = metadata?.optJSONObject("backgroundColor") ?: return Color(0xFF111111)
@@ -702,6 +732,26 @@ class PurFileParser {
                     ?: centeredImageTransform(width, height)
                 val groupTransform = v2TransformFrom(sqliteTextPayload(cursor, 10)) ?: V2Transform()
                 val blob = copyV2ImageBlob(db, imageId, imageOutput) ?: continue
+                imageOutput.flush()
+                val trailer = RandomAccessFile(imageSource, "r").use {
+                    PurModelResources.readEmbeddedTrailer(it, blob.offset, blob.length.toLong())
+                }
+                val previewLength = trailer?.previewLength?.toInt() ?: blob.length
+                trailer?.model?.let { resource ->
+                    val modelOffset = imageOutput.channel.position()
+                    RandomAccessFile(imageSource, "r").use { input ->
+                        input.seek(trailer.modelBytesOffset)
+                        var remaining = resource.length
+                        val buffer = ByteArray(PurModelResources.CHUNK_SIZE)
+                        while (remaining > 0L) {
+                            val count = minOf(buffer.size.toLong(), remaining).toInt()
+                            input.readFully(buffer, 0, count)
+                            imageOutput.write(buffer, 0, count)
+                            remaining -= count
+                        }
+                    }
+                    embeddedModelSources[resource] = PurModelResources.verifiedSource(imageSource, modelOffset, resource)
+                }
                 val combined = groupTransform.applying(itemTransform).applying(imageTransform)
                 val stableId = "pur-v2-image-$itemId"
                 val metadata = privateMetadata?.optJSONObject("images")?.optJSONObject(stableId)
@@ -735,10 +785,10 @@ class PurFileParser {
                     mimeType = formatMimeType(format),
                     imageBytes = ByteArray(0),
                     imageByteOffset = if (blob.offset <= Int.MAX_VALUE) blob.offset.toInt() else -1,
-                    imageByteLength = blob.length,
+                    imageByteLength = previewLength,
                     sourcePath = imageSource.absolutePath,
                     sourceOffset = blob.offset,
-                    sourceLength = blob.length.toLong(),
+                    sourceLength = previewLength.toLong(),
                     intrinsicWidth = width,
                     intrinsicHeight = height,
                     center = center,
